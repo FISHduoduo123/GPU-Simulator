@@ -14,12 +14,14 @@
 ## 2. 端口与接口
 | 端口 | 方向 | 位宽 | 说明 |
 |---|---|---|---|
-| `jump_addr` | 输入 | 16bit | 来自 BRU `bru_jump_addr` |
-| `jump_req` | 输入 | 1bit | `1` = 下周期取跳转地址 |
+| `jump_addr` | 输入 | 16bit | **跳转地址源经二选一 mux**：`pc_mux_sel=0` → BRU `bru_jump_addr`；`pc_mux_sel=1` → WCU `wcu_jump_addr`（见 `docs/warp/wcu_spec.md` §3.3） |
+| `jump_req` | 输入 | 1bit | `1` = 下周期取跳转地址（由 BRU 或 WCU 置位） |
+| `pc_mux_sel` | 输入 | 1bit | 跳转地址源选择（来自 WCU） |
 | `pc` | 输出 | 16bit | 当前 PC；同时驱动取指地址 |
 
 - 无独立使能/保持端口：每周期必定更新，仅由 `jump_req` 决定。
 - 取指地址映射：`pc[15:0]` 直连 17bit 读地址端口的 `[15:0]`，`[16]` 接 0（见 `docs/memory/memory_spec.md`）。
+- `jump_addr` 上游为 mux：正常由 BRU 提供；待机收任务那一刻由 WCU 提供（见 `docs/warp/wcu_spec.md`）。
 
 ## 3. 功能与行为
 - **时钟**：与系统同拍（上升沿同步更新）；**异步复位到 0**。
@@ -37,3 +39,4 @@
 - 2026-11-24：创建；确认 16bit、异步复位 0、`jump_req` 语义、+2 步长、溢出置 0、无使能端口。
 - 2026-11-25：明确取指地址映射 `pc[15:0]→g_raddr[15:0]`、`g_raddr[16]=0`；PC 步长仍 +2。
 - 2026-11-26：统一文档格式。
+- 2026-12-01：**跳转地址源改经二选一 mux**——新增输入 `pc_mux_sel`（来自 WCU）：`0`=BRU `bru_jump_addr` / `1`=WCU `wcu_jump_addr`（`docs/warp/wcu_spec.md` §3.3）。

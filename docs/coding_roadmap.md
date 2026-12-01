@@ -23,7 +23,7 @@
 | BRU（端口+接口+逻辑） | `docs/warp/bru_spec.md` | `src/bru.rs` | 已实现（收敛点末块全使能已落码，见 open_items B8/C1/D1） |
 | warp 级内存控制接口 | `docs/warp/warp_mem_if_spec.md` | — | 规格已建；**未落码**（同地址 STR 优先级 0>1>2>3 已定） |
 | 全局内存控制器 | `docs/memory/global_mem_controller_spec.md` | — | 规格骨架；**未落码**（端口/仲裁待细说） |
-| 统计 / warp 控制单元 WCU | `docs/warp/wcu_spec.md` | — | 规格骨架；**未落码**（输出待细说） |
+| 统计 / warp 控制单元 WCU | `docs/warp/wcu_spec.md` | — | 状态机+全部端口已定（task_addr=调度器地址、4 坐标输出给 MOV、PC mux）；**未落码** |
 | 全局调度器 | `docs/scheduler_spec.md` | — | 规格骨架；**未落码**（格式/输出/释放待细说） |
 | 顶层 / CLI | — | `src/lib.rs`、`src/main.rs`、`Cargo.toml` | 已装配可运行（demo/run/step、hex 加载、s/m/q） |
 

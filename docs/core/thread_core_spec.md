@@ -107,7 +107,7 @@
 | op | 指令 | 状态 |
 |---|---|---|
 | 0000 | NOP | 已实现 |
-| 0001 | MOV（type 0000 reg⇔reg；**0001 warp_thread_id**（2D 编号 x 高8/y 低8，核 k→(k>>1,k&1)，每核不同）；**0010 warp_id**（warp 端口，2D 编号同打包，4 核同值，默认 0）；0011–0110 ← warp 端口 block_x/block_y/grid_x/grid_y；0111 mask←reg[0]）。均 16bit 写入 rd=f1 | ✅ 已实现 2026-11-28 |
+| 0001 | MOV（type 0000 reg⇔reg；**0001 warp_thread_id**（2D 编号 x 高8/y 低8，核 k→(k>>1,k&1)，每核不同）；**0010 warp_id**（warp 端口，2D 编号同打包，4 核同值，默认 0）；0011–0110 ← **WCU 坐标输出端口** `wcu_block_x/wcu_block_y/wcu_grid_x/wcu_grid_y`（原样送出调度器给的坐标，见 `docs/warp/wcu_spec.md` §2.2）；0111 mask←reg[0]）。均 16bit 写入 rd=f1 | ✅ 已实现 2026-11-28（0011–0110 数据源口径 2026-12-01 更新为 WCU 输出） |
 | 0010 | LDI（rx ← imm16） | 已实现 |
 | 0011 | SEL（rx ← cond ? a : b） | 已实现 |
 | 0100 | 整数 ALU（12 条） | 已实现 |
@@ -161,3 +161,4 @@
 - 2026-11-27：MOV type 0011/0100/0101/0110 的取值来源改为 **warp 外部输入端口** `block_x/block_y/grid_x/grid_y`（16bit，4 核共享同值；原误称 32bit 已更正为 16bit），见 `docs/warp/warp_spec.md` §2；warp_id(type 0010) 暂写死待定。待落码。
 - 2026-11-28：MOV type 0001=**warp_thread_id**（2D 编号，x 高 8 位、y 低 8 位；4 线程 warp 核 k→x=k>>1、y=k&1，值 `(x<<8)|y`）；type 0010=**warp_id**（warp 级输入端口，2D 编号同打包，4 核共享，默认 0）。均 16bit 写入 rd=f1。详见 `docs/指令集表.md` MOV type 子表。**已落码实现**（`warp_thread_id()` + `GpuSystem::set_warp_inputs`，cargo build 通过并实测）。
 - 2026-12-01：**与 `docs/core/core_components.md` 合并**——内部组成总图（§1.1）与组件清单（§1.2）并入本文档；`core_components.md` 删除；关联引用更新为本文档。
+- 2026-12-01：MOV type 0011–0110 的数据源口径更新为 **WCU 四个坐标输出端口**（`wcu_block_x/wcu_block_y/wcu_grid_x/wcu_grid_y`），见 `docs/warp/wcu_spec.md` §2.2 与 `docs/指令集表.md` MOV type 子表。

@@ -39,7 +39,7 @@
 | D2 | 内存上移 GPU 全局级（分支 design/memory-decouple） | 方向已确认（断开统一内存、加全局内存控制器）；**当前代码仍用 `system.rs` 内统一 Memory 直连**，未拆线；全局控制器端口/仲裁待细说 | `docs/memory/global_mem_controller_spec.md` |
 | D3 | 停机（HLT/DONE）后 PC 行为 | ✅ 已定并实现：收尾拍 PC 保持、不再取指 | `src/system.rs` flush |
 | D4 | SYNC 语义 | 当前为不阻塞桩（`src/thread_core.rs` op::SYNC 置空）；阻塞/栅栏语义待定 | `docs/core/thread_core_spec.md` §3.3 |
-| D5 | **WCU 输出端口**列表/位宽/语义 | 输入（4×2bit status）与聚合（全部核心 status≠00）已确认；输出待用户细说；无源码模块 | `docs/warp/wcu_spec.md` §2.2/§4 |
+| D5 | WCU 任务地址来源 / 坐标端口用途 | **已定（2026-12-01）**：`task_addr`=地址读取端口，读入全局调度器给的 kernel 地址，WCU 原样输出给 PC（16bit）；四个坐标端口 `grid_x/grid_y/block_x/block_y`（16bit）从 warp 级端口集合读入、经 `wcu_block_x/wcu_block_y/wcu_grid_x/wcu_grid_y` 原样输出，作为 **MOV type 0011–0110 数据源**；**未落码**；无源码模块 | `docs/warp/wcu_spec.md` §2/§4 |
 | D6 | **全局调度器**：block 列表内存格式、输出端口、槽位释放 | 已确认 block→4 槽位/FIFO/1 block=1 warp=4 核；上述三项待细说；无源码模块 | `docs/scheduler_spec.md` |
 | D7 | warp 外部输入端口 `block_x/block_y/grid_x/grid_y`(16bit) + MOV type 0011–0110 改接 | ✅ 已落码 2026-11-28（`GpuSystem::set_warp_inputs`） | `docs/warp/warp_spec.md` §2 |
 | D8 | MOV type 0010（warp_id）来源 | ✅ 已落码：warp 级端口 `warp_id`(16) 2D 编号默认 0 | `docs/warp/warp_spec.md` §2 |

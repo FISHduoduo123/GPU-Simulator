@@ -45,7 +45,7 @@ GPU/
 | BRU | `docs/warp/bru_spec.md` | `src/bru.rs` | 已实现；收敛栈细节待完善 |
 | 内存 | `docs/memory/memory_spec.md` | `src/memory.rs` | 已实现；协议待展开 |
 | PC / Warp | `docs/warp/pc_spec.md` / `docs/warp/warp_spec.md` | — | 已确认 |
-| WCU（warp 控制单元） | `docs/warp/wcu_spec.md` | — | 输入/聚合已定，输出端口待细说 |
+| WCU（warp 控制单元） | `docs/warp/wcu_spec.md` | — | 工作/待机状态机；`task_addr`=调度器 kernel 地址；4 坐标输出作 MOV type 0011–0110 数据源；PC 跳转 mux 已定 |
 | Warp 内存接口 | `docs/warp/warp_mem_if_spec.md` | — | 设计中；同地址 STR 优先级 0>1>2>3 已定 |
 | 全局内存控制器 | `docs/memory/global_mem_controller_spec.md` | — | 设计中（分支 design/memory-decouple） |
 | 全局调度器 | `docs/scheduler_spec.md` | — | 设计中；block→4 槽位 FIFO 已定 |
