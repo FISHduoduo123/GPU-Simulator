@@ -44,9 +44,14 @@ GPU/
 | 线程核心 | `docs/core/thread_core_spec.md` | `src/thread_core.rs` | 已实现；访存/原子/SYNC 待展开 |
 | BRU | `docs/warp/bru_spec.md` | `src/bru.rs` | 已实现；收敛栈细节待完善 |
 | 内存 | `docs/memory/memory_spec.md` | `src/memory.rs` | 已实现；协议待展开 |
-| PC / Warp | `docs/warp/pc_spec.md` / `warp_spec.md` | — | 已确认 |
+| PC / Warp | `docs/warp/pc_spec.md` / `docs/warp/warp_spec.md` | — | 已确认 |
+| WCU（warp 控制单元） | `docs/warp/wcu_spec.md` | — | 输入/聚合已定，输出端口待细说 |
+| Warp 内存接口 | `docs/warp/warp_mem_if_spec.md` | — | 设计中；同地址 STR 优先级 0>1>2>3 已定 |
+| 全局内存控制器 | `docs/memory/global_mem_controller_spec.md` | — | 设计中（分支 design/memory-decouple） |
+| 全局调度器 | `docs/scheduler_spec.md` | — | 设计中；block→4 槽位 FIFO 已定 |
 
 ## 文档
 
 - [`docs/指令集表.md`](docs/指令集表.md) — 24bit 指令集权威字段表（每条指令的编码与字段含义）
+- 顶层索引：`docs/PROJECT_STATUS.md`（交接框架 + 文档指针）、`docs/coding_roadmap.md`（编码就绪清单）、`docs/open_items.md`（架构待办总表 A–E）
 - `docs/` 下另有各模块规格（core / warp / memory）与 Mermaid 架构图（`docs/diagrams/`）

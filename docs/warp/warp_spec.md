@@ -30,8 +30,8 @@
 - BRU 汇总分支请求、判定条件、给出新 PC 与 4 核使能（详见 `docs/warp/bru_spec.md`）。
 
 ## 4. 待确认 / 悬置
-- **warp 与外部接口（2026-11-28 分支 design/memory-decouple 设计中）**：把**整个统一内存与 warp 的连接断开**（取指 + 访存），内存上移到 **GPU 全局级**（见 [`docs/memory/global_mem_controller_spec.md`](docs/memory/global_mem_controller_spec.md)）；warp 通过**warp 级内存控制接口**连接**全局内存控制器**，取指按原方式（PC 在 warp 内）。端口/仲裁待细说。
-- warp 内访存冲突仲裁（同拍同地址）。
+- **warp 与外部接口（2026-11-28 分支 design/memory-decouple 设计中）**：把**整个统一内存与 warp 的连接断开**（取指 + 访存），内存上移到 **GPU 全局级**（见 [`docs/memory/global_mem_controller_spec.md`](docs/memory/global_mem_controller_spec.md)）；warp 通过**warp 级内存控制接口**连接**全局内存控制器**（见 [`docs/warp/warp_mem_if_spec.md`](docs/warp/warp_mem_if_spec.md)），取指按原方式（PC 在 warp 内）。端口待细说。
+- warp 内访存冲突仲裁（同拍同地址）：规则已在 [`docs/warp/warp_mem_if_spec.md`](docs/warp/warp_mem_if_spec.md) §3.1 落定（STR 同地址只选优先级最高核 0>1>2>3，其余静默丢弃；LDR 同地址 4 核都读），实现待写代码。
 - 项目级：接口形态/运行方式/验收标准（`docs/open_items.md` E1–E3）。
 
 ## 5. 变更记录
@@ -39,3 +39,4 @@
 - 2026-11-26：统一文档格式。
 - 2026-11-27：新增 4 个 warp 外部输入端口 `block_x/block_y/grid_x/grid_y`（16bit，4 核共享；原误称 32bit 已更正），供 MOV type 0011–0110 读取。
 - 2026-11-28：新增 `warp_id`(16) 外部输入端口——warp 二维编号（x 高8/y 低8，同 thread id 打包），4 核共享，默认 0，供 MOV type 0010 读取。**已落码**（`GpuSystem::set_warp_inputs`，cargo build 通过并实测）。
+- 2026-11-30：新增 [`docs/warp/warp_mem_if_spec.md`](docs/warp/warp_mem_if_spec.md)（warp 级内存控制接口）—— 同拍同地址 STR 仲裁规则已定（优先级 0>1>2>3，只写一个、其余静默丢弃；LDR 同地址都读）。未写代码。

@@ -245,22 +245,32 @@ impl GpuSystem {
 
     /// 处理一批访存请求（当前为顺序模型；各核心请求对应各自核心，字节使能恒接 `BE_CORE=01`）。
     fn handle_mem(&mut self, outs: &[CycleOut; 4]) {
+        // 1) 同拍同地址 STR 写-写仲裁：仅核索引最小（优先级最高）者写入，其余静默丢弃。
         for k in 0..4 {
             let m = outs[k].mem;
-            if !m.valid {
+            if !(m.valid && m.is_write) {
                 continue;
             }
-            if m.is_write {
-                // 核心侧 be=01：只把低 16 位写入当前单元
-                self.mem.write32(m.addr, BE_CORE, m.wdata as u32);
+            let dropped = (0..k).any(|j| {
+                let o = outs[j].mem;
+                o.valid && o.is_write && o.addr == m.addr
+            });
+            if dropped {
+                continue;
             }
-            if m.is_read {
+            self.mem.write32(m.addr, BE_CORE, m.wdata as u32);
+        }
+        // 2) 读 / 原子请求
+        for k in 0..4 {
+            let o = outs[k];
+            let m = o.mem;
+            if m.valid && m.is_read {
                 let d = (self.mem.read32(m.addr, BE_CORE) & 0xFFFF) as u16;
                 // 同拍上升沿回写
                 self.cores[k].apply_load(m.dst, d);
             }
-            if m.is_atomic {
-                self.exec_atomic(k, &outs[k]);
+            if m.valid && m.is_atomic {
+                self.exec_atomic(k, &o);
             }
         }
     }

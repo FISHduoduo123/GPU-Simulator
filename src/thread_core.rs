@@ -155,6 +155,8 @@ pub struct ThreadCore {
     status_pending: Option<u8>,
     pub halted: bool,
     pub done: bool,
+    /// 每核栈计数器（PUSH/POP 有效地址偏移，16bit 回绕）。
+    pub stack_ctr: u16,
 }
 
 /// 取指令的 4bit 字段：field1 = bits[19:16] … field5 = bits[3:0]（24bit 指令）。
@@ -203,6 +205,7 @@ impl ThreadCore {
         self.status_pending = None;
         self.halted = false;
         self.done = false;
+        self.stack_ctr = 0;
     }
 
     /// 按 4bit Cond 编码测试条件（0..=9 取整数标志，10..=15 取浮点标志）。
@@ -244,6 +247,8 @@ impl ThreadCore {
         let opc = ((instr >> 20) & 0xF) as u8;
         let mut write: Option<(u8, u16)> = None; // (dst, data)
         let mut mem = MemReq::default();
+        let mut stack_push = false;
+        let mut stack_pop = false;
         let mut branch = BrOut::default();
         let mut new_int = false;
         let mut new_float = false;
@@ -338,16 +343,18 @@ impl ThreadCore {
                         mem.dst = fld(instr, 1);
                     }
                     0b0010 => {
-                        // PUSH：field2=入栈数据；地址用 r15（栈基址寄存器）
+                        // PUSH：普通写请求；有效地址 = r15 + ctr；下拍上升沿 ctr+1
                         mem.is_write = true;
                         mem.wdata = self.rf.read(fld(instr, 2));
-                        a = (self.rf.read(15) as u32) & 0x1FFFF;
+                        a = ((self.rf.read(15) as u32).wrapping_add(self.stack_ctr as u32)) & 0x1FFFF;
+                        stack_push = true;
                     }
                     0b0011 => {
-                        // POP：field1=dst；地址用 r15（栈基址寄存器）
+                        // POP：普通读请求；本拍组合 ctr-1，地址 = r15 + (ctr-1)；下拍上升沿 ctr-1
                         mem.is_read = true;
                         mem.dst = fld(instr, 1);
-                        a = (self.rf.read(15) as u32) & 0x1FFFF;
+                        a = ((self.rf.read(15) as u32).wrapping_add(self.stack_ctr.wrapping_sub(1) as u32)) & 0x1FFFF;
+                        stack_pop = true;
                     }
                     0b0100 => {
                         // ATADD：field1=dst，field2=value，field3=base，field4=offset
@@ -437,8 +444,8 @@ impl ThreadCore {
                 }
             }
 
-            // 执行流控制（BRA/BRAF/BRAP/RET）与 SYNC 尚未实现，暂作空操作。
-            _ => { /* TODO: 流控 / 系统控制后续展开 */ }
+            // 其余 op（流控已在上方译码并输出分支端口，是否跳转由 BRU 决定）暂作空操作。
+            _ => { /* 保留 */ }
         }
 
         // 2. 标志端口有效性：仅比较指令刷新标志
@@ -452,6 +459,13 @@ impl ThreadCore {
         let out_status = self.status;
         if let Some(v) = self.status_pending.take() {
             self.status = v & 0x3;
+        }
+        // 栈计数器上升沿提交：PUSH +1 / POP -1（16bit 回绕）。
+        if stack_push {
+            self.stack_ctr = self.stack_ctr.wrapping_add(1);
+        }
+        if stack_pop {
+            self.stack_ctr = self.stack_ctr.wrapping_sub(1);
         }
         self.rf.tick();
         self.halted = self.status & 0x1 != 0;

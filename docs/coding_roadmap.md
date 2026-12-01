@@ -16,13 +16,16 @@
 | 寄存器组 RegFile | `docs/core/regfile_spec.md` | `src/regfile.rs` | 已实现 |
 | 整数 ALU | `docs/core/alu_spec.md` | `src/alu.rs` | 已实现 |
 | FP16 FPU | `docs/core/fpu_spec.md` | `src/fpu.rs` | 已实现 |
-| 线程核心（译码控制 + 接口） | `docs/core/thread_core_spec.md` | `src/thread_core.rs` | 已实现主要指令 |
-| 内核组件总览 | `docs/core/core_components.md` | — | 汇总页 |
+| 线程核心（译码控制 + 接口） | `docs/core/thread_core_spec.md` | `src/thread_core.rs` | 已实现主要指令；含组件总览/清单 |
 | Warp 组成 | `docs/warp/warp_spec.md` | `src/system.rs` | 4 核+BRU+PC+内存，已装配 |
 | PC | `docs/warp/pc_spec.md` | `src/system.rs` | 已实现（内联在 system） |
-| 内存（接口+模块） | `docs/memory/memory_spec.md` | `src/memory.rs` | 简化 16bit 字模型；32bit/字节使能待接入 |
-| BRU（端口+接口+逻辑） | `docs/warp/bru_spec.md` | `src/bru.rs` | 已实现 |
-| 顶层 / CLI | — | `src/lib.rs`、`src/main.rs`、`Cargo.toml` | 已装配可运行 |
+| 内存（接口+模块） | `docs/memory/memory_spec.md` | `src/memory.rs` | 已实现 16bit 单元 + 32bit 带字节使能（`read32/write32/read32be`）；字节级 `Vec<u8>` 未做 |
+| BRU（端口+接口+逻辑） | `docs/warp/bru_spec.md` | `src/bru.rs` | 已实现（收敛点末块全使能已落码，见 open_items B8/C1/D1） |
+| warp 级内存控制接口 | `docs/warp/warp_mem_if_spec.md` | — | 规格已建；**未落码**（同地址 STR 优先级 0>1>2>3 已定） |
+| 全局内存控制器 | `docs/memory/global_mem_controller_spec.md` | — | 规格骨架；**未落码**（端口/仲裁待细说） |
+| 统计 / warp 控制单元 WCU | `docs/warp/wcu_spec.md` | — | 规格骨架；**未落码**（输出待细说） |
+| 全局调度器 | `docs/scheduler_spec.md` | — | 规格骨架；**未落码**（格式/输出/释放待细说） |
+| 顶层 / CLI | — | `src/lib.rs`、`src/main.rs`、`Cargo.toml` | 已装配可运行（demo/run/step、hex 加载、s/m/q） |
 
 ## 2. 全局约定（写代码时必须一致）
 
@@ -62,12 +65,13 @@
 
 > 跨文档完整待办总表见 **`docs/open_items.md`**（A 指令编码 / B 流控BRU / C 访存 / D warp系统级 / E 项目级）。
 
-- **访存协议**：17bit 寻址粒度、读响应时序（单拍 vs 握手）、栈（r15）语义、冲突仲裁。
+- **访存协议**：读响应时序（单拍 vs 握手）、栈（r15）语义落码、同拍同地址仲裁落地。
 - **原子协议**：ATADD/ATSWAP/ATCAS 语义与 ATCAS 的 cmp/new 端口、P0/P1/P2 排队。
-- **地址空间**：取指（16bit PC）与数据（17bit）是否同一内存；PC+2 的指令容量影响。
-- **取指通道**：当前用内部 `imem`，共享取指通道未接线。
-- **BRU 收尾**：收敛后是否用栈顶 `mask4` 恢复使能子集。
+- **取指通道**：当前 `system.rs` 用统一内存取指；本分支计划改经全局内存控制器（见 open_items D2）。
+- **BRU 收尾**：弹栈用栈顶 `mask4` 恢复已定；**弹空后全使能 `4'b1111` 待落码**（open_items B8）。
+- **warp 级接口 / WCU / 调度器 / 全局内存控制器**：规格骨架已建，端口未细说、未落码（open_items D1/D5/D6/D2）。
 - **项目级**：对外接口形态、运行方式、验收标准（仍悬置）。
+- 完整待办与建议顺序见 `docs/open_items.md`。
 
 ## 7. 变更记录
 - 2026-11-24：创建本文件。

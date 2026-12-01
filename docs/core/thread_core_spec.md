@@ -3,9 +3,9 @@
 
 - 模块：线程核心（4 个组成一个 warp）
 - 状态：主要指令已实现（`src/thread_core.rs`）；访存/原子协议待展开；SYNC 仅译码不阻塞
-- 更新日期：2026-11-26
+- 更新日期：2026-12-01（合并 core_components）
 - 依据：`refs/GPU指令集.xlsx`、`docs/core/{regfile,alu,fpu}_spec.md`、`docs/warp/bru_spec.md`、`docs/memory/memory_spec.md`
-- 关联：`docs/core/core_components.md`、`docs/warp/warp_spec.md`
+- 关联：`docs/warp/warp_spec.md`（线程核心两个 md 已于 2026-12-01 合并为本文件）
 
 ## 1. 概述
 核心内部包含 5 类状态/部件：
@@ -15,6 +15,44 @@
 - **浮点 FPU**：`op=0101`（见 `docs/core/fpu_spec.md`）。
 - **掩码寄存器**：**1bit**；写入来源 = `MOV type=0111` 时 `mask ← reg[0]`；当前值经掩码端口送 BRU。
 - 整数标志寄存器（10bit）、浮点标志寄存器（6bit）为内部状态，合并成 16bit 计算标志端口输出。
+
+### 1.1 内部组成总图
+```
+       24bit 指令端口（g_rdata[31:8]）
+                  │
+                  ▼
+┌──────────────────────────────┐
+│      指令译码控制模块          │  解析 op/func/字段，调度执行与回写
+│   (Decode & Control)         │  内部持有：寄存器组、标志寄存器、掩码寄存器
+└───────┬──────────┬───────────┘
+        │读源      │回写(WB MUX)
+        ▼          ▼
+┌───────────┐  ┌────────────┐
+│ 寄存器组   │  │  回写 MUX   │◀── ALU/FPU 结果、LDI imm、访存返回
+│ RegFile   │  └─────┬──────┘
+│ 4读1写    │◀───────┘ waddr/wdata/wen
+└──┬──┬──┬─┘
+   │  │  │  (读端口 A/B/C/D)
+   ▼  ▼  ▼
+┌────────┐ ┌────────┐
+│  ALU   │ │  FPU   │  纯组合单周期（op=0100 / op=0101）
+└───┬────┘ └───┬────┘
+    │flags10   │fflags6
+    ▼          ▼
+  整数标志寄存器  浮点标志寄存器（合并为 16bit 标志端口）
+  1bit 掩码寄存器 ──▶ 掩码端口（给 BRU；MOV type=0111 写入 mask←reg[0]）
+```
+
+### 1.2 组件清单
+| 组件 | 要点 | 规格 | 源码 |
+|---|---|---|---|
+| 指令译码控制 | 解析 24bit 指令（op[23:20]+5×4bit）、调度 ALU/FPU/访存、管理回写与标志 | 本文档 §3 | `src/thread_core.rs` |
+| 寄存器组 RegFile | 16×16bit，4 读 1 写；组合读 + 上升沿写；无旁路；异步复位全 0 | `docs/core/regfile_spec.md` | `src/regfile.rs` |
+| 整数 ALU | 仅 op=0100；2 源 + 单独 dst；12 条；MUL 低16bit；移位取 b 低5bit；单周期 | `docs/core/alu_spec.md` | `src/alu.rs` |
+| 浮点 FPU | 仅 op=0101；FP16（IEEE half，RNE）；3 源；8 条；HCVT 0111 整转浮点/1000 浮点转整 | `docs/core/fpu_spec.md` | `src/fpu.rs` |
+| 整数标志寄存器 | 10bit（EQ…UGE），仅 ALU func=0001（SUB/CMP）更新；异步复位全 0 | `docs/core/alu_spec.md` §3.2 | `src/thread_core.rs` |
+| 浮点标志寄存器 | 6bit（FEQ…FGE），仅 FPU func=0001（HSUB/CMP）更新；与整数标志合并为 16bit 端口 | `docs/core/fpu_spec.md` §3.3 | `src/thread_core.rs` |
+| 掩码寄存器 | 1bit；MOV type=0111 时 `mask ← reg[0]`；经掩码端口输出给 BRU | 本文档 §1 | `src/thread_core.rs` |
 
 ## 2. 端口与接口
 ### 2.1 输入
@@ -87,17 +125,11 @@
 ### 3.4 访存接口（骨架）
 - **输出**：`mem_req_valid`（有请求）、`mem_req_cmd`（读/写/原子）、`mem_req_addr`、`mem_req_wdata`（及原子所需的第二数据）。
 - **输入**：`mem_rd_valid` / `mem_rd_data`（读返回）。
-- 覆盖 STR/LDR/ATADD/ATSWAP/ATCAS；详细端口与协议见 `docs/memory/memory_spec.md`。
-- **PUSH/POP 不走普通访存口**，改为专用**栈请求输出端口**（2026-11-28 已定，接内存控制器）：
-
-  | 端口 | 位宽 | 说明 |
-  |---|---|---|
-  | `stack_op` | 2bit | 00 无 / 01 PUSH / 10 POP |
-  | `stack_addr` | 17bit | = `r15`（栈基址 / 内核地址） |
-  | `stack_wdata` | 16bit | 仅 PUSH 有效（= f2 待压值） |
-
-  - PUSH：f2 为待压值；POP：f1 为目的寄存器（读返回经普通 `mem_rd_data` 写回）。
-  - 有效访存地址与计数器时序由**内存控制器**完成，见 `docs/memory/global_mem_controller_spec.md` §3.1。
+- 覆盖 STR/LDR/PUSH/POP/ATADD/ATSWAP/ATCAS；详细端口与协议见 `docs/memory/memory_spec.md`。
+- **PUSH/POP 已去掉专用栈请求端口（2026-12-01）**，改为**普通读/写请求**：PUSH = 写请求（`is_write`、`mem_req_addr` = `r15 + stack_ctr`、`wdata` = f2 待压值）；POP = 读请求（`is_read`、`mem_req_addr` = `r15 + (stack_ctr - 1)`、读返回写 f1 目的寄存器）。地址在核心内算好，经普通访存口给 warp 内存接口。
+- **每核内部维护 16bit 栈计数器 `stack_ctr`**：初值 0、回绕；**不在内存控制器里**（用户 2026-12-01 更正）。
+  - PUSH：本拍用 `r15 + stack_ctr` 普通写；**下拍上升沿 `stack_ctr += 1`**。
+  - POP：**本拍组合**用 `r15 + (stack_ctr - 1)` 普通读；**下拍上升沿 `stack_ctr -= 1`**。
 
 ### 3.5 计算标志端口（16bit）
 - `flags[9:0]` = 10bit 整数标志；`flags[15:10]` = 6bit 浮点标志。
@@ -124,5 +156,8 @@
 - 2026-11-26：统一文档格式；状态更新为“主要指令已实现”；补全指令执行状态表。
 - 2026-11-26：新增 2bit 系统状态寄存器与状态输出端口（HLT=01 / DONE=11，上升沿提交），新增 §3.6。
 - 2026-11-28：PUSH/POP 改走专用栈请求输出端口（`stack_op`2/`stack_addr`17=r15/`stack_wdata`16），不再用普通访存口直发 r15 地址；有效地址与计数器由内存控制器完成（见 `docs/memory/global_mem_controller_spec.md` §3.1）。待落码。
+- 2026-12-01：**栈计数器更正为每核维护**（16bit、初 0、回绕）：PUSH 用 `r15+ctr`、下拍 `ctr+1`；POP 用 `r15+(ctr-1)`、下拍 `ctr-1`。已落码 `src/thread_core.rs`。
+- 2026-12-01：**去掉 PUSH/POP 专用栈请求端口**——地址在核心内算好后，PUSH 直接发**普通写**、POP 直接发**普通读**（同一 `MemReq` 访存口），不再有 `stack_op/stack_addr/stack_wdata/stack_dst`。已落码并验证（LIFO 正常）。
 - 2026-11-27：MOV type 0011/0100/0101/0110 的取值来源改为 **warp 外部输入端口** `block_x/block_y/grid_x/grid_y`（16bit，4 核共享同值；原误称 32bit 已更正为 16bit），见 `docs/warp/warp_spec.md` §2；warp_id(type 0010) 暂写死待定。待落码。
 - 2026-11-28：MOV type 0001=**warp_thread_id**（2D 编号，x 高 8 位、y 低 8 位；4 线程 warp 核 k→x=k>>1、y=k&1，值 `(x<<8)|y`）；type 0010=**warp_id**（warp 级输入端口，2D 编号同打包，4 核共享，默认 0）。均 16bit 写入 rd=f1。详见 `docs/指令集表.md` MOV type 子表。**已落码实现**（`warp_thread_id()` + `GpuSystem::set_warp_inputs`，cargo build 通过并实测）。
+- 2026-12-01：**与 `docs/core/core_components.md` 合并**——内部组成总图（§1.1）与组件清单（§1.2）并入本文档；`core_components.md` 删除；关联引用更新为本文档。

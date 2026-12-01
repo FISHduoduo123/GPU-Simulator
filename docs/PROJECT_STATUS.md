@@ -6,7 +6,7 @@
 
 - 工作区：`D:\Codes\GPU`
 - 项目：GPU 模拟器 —— 用 Rust 代码模拟 GPU 硬件行为并提供对应接口
-- 更新日期：2026-11-25
+- 更新日期：2026-11-30
 
 ---
 
@@ -23,13 +23,13 @@
 | `docs/core/regfile_spec.md` | 寄存器组 |
 | `docs/core/alu_spec.md` | 整数 ALU |
 | `docs/core/fpu_spec.md` | 浮点单元 |
-| `docs/core/thread_core_spec.md` | 线程核心（译码+ALU+FPU、接口） |
-| `docs/core/core_components.md` | **内核内部组件总览**（译码控制/RegFile/ALU/FPU/标志/掩码 一页汇总） |
+| `docs/core/thread_core_spec.md` | 线程核心（译码+ALU+FPU、接口；**含内部组成总图/组件清单**，2026-12-01 已并入 core_components） |
 | `docs/memory/memory_spec.md` | 内存（4 核一对一接口 + 共享取指通道 + 测试内存模块：64KB / 字节使能 / 大端 / 24bit 指令存放） |
 | `docs/memory/global_mem_controller_spec.md` | **全局内存控制器**（GPU 顶层；分支 design/memory-decouple 设计中，端口/仲裁待细说） |
 | `docs/warp/bru_spec.md` | BRU（分支端口 + 外部接口 + 内部逻辑：BRA/BRAF 收敛栈/CALL·RET/BRAP·REA） |
 | `docs/warp/pc_spec.md` | 程序计数器 PC（jump_req=1→跳转地址，否则+2，溢出置0） |
 | `docs/warp/warp_spec.md` | Warp 组成：4 核心 + BRU + PC + 内存接口 构成一个 warp |
+| `docs/warp/warp_mem_if_spec.md` | **warp 级内存控制接口**（汇聚 4 核访存/栈/取指请求，warp 内仲裁后连全局内存控制器；同地址 STR 优先级 0>1>2>3 已定） |
 | `docs/warp/wcu_spec.md` | **Warp 控制单元 WCU**（输入=4×2bit 核心 status；聚合=全部核心进入结束状态；输出端口待细说） |
 | `docs/scheduler_spec.md` | **GPU 全局调度器**（block→4 个 warp 槽位，FIFO；输入=内存 block 列表+命令行 grid；1 block=1 warp=4 核；格式/输出/释放待细说） |
 | `docs/coding_roadmap.md` | 编码就绪清单（模块↔源码↔规格、顺序、测试点、待确认项汇总） |
@@ -57,7 +57,7 @@
 - 2026-11-24：文档指针新增 `docs/warp/pc_spec.md`（程序计数器）；`docs/memory/memory_spec.md` 升级为 4 核向量化接口并新增共享取指副读通道。
 - 2026-11-24：文档指针新增 `docs/memory/memory_spec.md`（测试阶段内存模块：64KB、16bit 字节地址、32bit 数据、4 读写接口 + 1 取指读接口、字节使能小端）。
 - 2026-11-25：文档指针新增 `docs/warp/warp_spec.md`——确认 **一个 warp = 4 线程核心 + 1 BRU + 1 PC + 内存接口**；指令重基线为 24bit（核心指令端口 24bit，取 `g_rdata[31:8]`），详见 `docs/core/thread_core_spec.md` §3、`docs/memory/memory_spec.md` 修订 H、`docs/memory/memory_spec.md` 修订 D/E。
-- 2026-11-25：新增 `docs/core/core_components.md`（内核内部组件总览，一页汇总 译码控制/RegFile/ALU/FPU/整数标志/浮点标志/掩码寄存器）；全体 md 做了一轮优化（统一头部 项目/状态/更新日期、README 目录与状态表同步、更新日期刷新）。
+- 2026-12-01：**合并 `core_components.md` 进 `thread_core_spec.md`**（§1.1 总图 + §1.2 组件清单），`core_components.md` 删除；文档指针与引用已更新。
 - 2026-11-25：docs 按层级重组为子目录 —— `docs/core/`（核心内部组件）、`docs/warp/`（BRU/PC/分支/warp）、`docs/memory/`（访存）、`docs/diagrams/`（Mermaid）；根层保留 `PROJECT_STATUS.md`、`coding_roadmap.md`；全部 md 内交叉引用已同步改写为新路径，README 目录树同步更新。
 - 2026-11-25：新增 `docs/open_items.md`（架构待办总表：A 指令编码 / B 流控BRU / C 访存 / D warp系统级 / E 项目级，标注归属文档与建议确认顺序）。
 - 2026-11-25：按用户要求把「端口/接口定义 md」与「功能逻辑 md」合并为每组件一个 md —— `docs/warp/bru_spec.md`（原 branch_interface_spec + bru_interface_spec + bru_logic_spec）、`docs/memory/memory_spec.md`（原 mem_interface_spec + memory_module_spec）；旧文件删除，全部交叉引用、README 目录树、src 注释同步更新；§2 指针表合并为各一行。
@@ -89,3 +89,9 @@
 - 2026-11-28：README 改为面向用户的自述——删除「项目约定」「仍悬置的项目级定义」「口令」备注与开发向文档链接，仅保留介绍/快速上手/命令行/目录/组件状态/文档（指令集表与 docs 概览）。
 - 2026-11-28：新建分支 `design/memory-decouple`——决定把**整个统一内存与 warp 的连接断开**（取指+访存），内存上移 GPU 全局级；新增 `docs/memory/global_mem_controller_spec.md`（全局内存控制器骨架：warp 级内存控制接口 ↔ 全局内存控制器，取指按原方式，调度器不管内存；端口/仲裁待细说）。未写代码。
 - 2026-11-28：PUSH/POP 栈机制已定—— 核心新增栈请求输出端口（`stack_op`2bit[00无/01PUSH/10POP] + `stack_addr`17bit=r15 + `stack_wdata`16bit），接内存控制器；控制器内 16bit 计数器（初0、回绕），有效地址=r15+计数器；PUSH 下拍上升沿 counter+1，POP 本拍组合 counter-1、下拍上升沿更新。落盘 `docs/core/thread_core_spec.md` §3.4 与 `docs/memory/global_mem_controller_spec.md` §3.1。未写代码。
+- 2026-11-30：新增 `docs/warp/warp_mem_if_spec.md`（warp 级内存控制接口）。已确认：仲裁在 warp 内完成后再统一发往全局内存控制器；**同拍同地址 STR 只选一个**（优先级 核0>1>2>3，即 (0,0)>(0,1)>(1,0)>(1,1)），其余静默丢弃无反馈；**LDR 同地址 4 核都读**。未写代码。
+- 2026-11-30：全量 md 优化一轮—— 校验全部 `](docs/…)` 链接有效、无旧文件名残留引用（仅 §5 历史留档）；README 补充 WCU/warp内存接口/全局内存控制器/调度器状态行与顶层索引、修复 `warp_spec.md` 链接路径；open_items 修复 E4 归属（指向 `assembler/`）、C1 补栈机制、D7/D8 移出待办、建议顺序重排；更新日期刷新。
+- 2026-11-30：BRU 收敛点（BRA func=1）确认—— **路径2 弹栈后若无栈块（弹的是最后一块）→ `bru_en` 置全使能 `4'b1111`**（所有核心恢复执行），不再受该块 `mask4` 限制；落盘 `docs/warp/bru_spec.md` §3.2.1/§3.7。未写代码。
+- 2026-12-01：落码实现已定项 —— B8（`src/bru.rs` 弹空全使能）、C1 栈机制（**每核 16bit 栈计数器**，PUSH=r15+ctr 下拍+1、POP=r15+ctr-1 本拍组合-1 下拍提交）、D1 同拍同地址 STR 仲裁（核索引最小者写入、其余静默丢弃）。`cargo check` 通过；本会话环境缺 MSVC `link.exe`/SDK，改用 GNU 目标（MinGW）构建与运行验证。
+- 2026-12-01：**按用户要求去掉内核 PUSH/POP 专用请求端口** —— 地址已在核心内算好，PUSH 直接发普通写、POP 直接发普通读（同一 `MemReq` 访存口，经 warp 内存接口）；`StackReq` 结构与 `CycleOut.stack` 已移除；每核 `stack_ctr` 保留。GNU 目标构建通过，demo 回归 + PUSH/POP LIFO 验证通过。
+- 2026-11-30：全面审计 `src/` 对照各 spec 更新 `docs/open_items.md`—— 新增 B8（收敛点末块全使能待落码）、F 类整理项；同步修 coding_roadmap（内存/取指状态、补 WCU/scheduler/全局内存/warp 内存接口行）与 指令集表（移除过时 imem 桥接注记，改统一 Memory 描述）。F3（src 注释）/F4（Mermaid）待做。

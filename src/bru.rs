@@ -151,13 +151,18 @@ impl BRU {
                             self.state = 2;
                         }
                         2 => {
-                            // 路径 2：PC=栈地址，弹栈；用栈顶 mask4 恢复使能子集；不做地址比较（已确认）
+                            // 路径 2：PC=栈地址，弹栈；弹空后无栈块 → 全使能；否则用该块 mask4 恢复子集
                             if let Some(top) = self.conv_stack.pop() {
                                 let target = top.ret_addr;
                                 out.jump_req = true;
                                 out.jump_addr = target;
-                                for k in 0..4 {
-                                    out.en[k] = ((top.mask4 >> k) & 1) != 0;
+                                if self.conv_stack.is_empty() {
+                                    // 弹的是最后一块：全部核心恢复执行（已确认 2026-11-30）
+                                    out.en = [true; 4];
+                                } else {
+                                    for k in 0..4 {
+                                        out.en[k] = ((top.mask4 >> k) & 1) != 0;
+                                    }
                                 }
                             }
                             self.state = self
