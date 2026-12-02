@@ -19,7 +19,7 @@
 - “wrap”即 warp。
 
 ## 2. 端口与接口（内部连接拓扑）
-- **warp 外部输入端口（新增，2026-11-27/28）**：`block_x`(16)、`block_y`(16)、`grid_x`(16)、`grid_y`(16) —— **4 核共享同一组值**（用户先说 32bit，后更正为 **16bit**）。另增 **`warp_id`(16)**—— warp 二维编号（x 高 8 位、y 低 8 位，与 thread id 同样打包），4 核共享，默认 (0,0)=0，由调度器分配。以上供 MOV type 0010/0011/0100/0101/0110 读取（见 `docs/core/thread_core_spec.md`、`docs/指令集表.md` MOV type 子表）。
+- **warp 外部输入端口（新增，2026-11-27/28）**：`block_x`(16)、`block_y`(16)、`grid_x`(16)、`grid_y`(16) —— **4 核共享同一组值**（用户先说 32bit，后更正为 **16bit**）。另增 **`warp_id`(16)**—— warp 二维编号（x 高 8 位、y 低 8 位，与 thread id 同样打包），4 核共享；**2026-12-02 改为每个 warp 写死的固定编号**（不走引脚/端口，由槽位本地常量提供，不再由调度器下发）。以上供 MOV type 0010/0011/0100/0101/0110 读取（见 `docs/core/thread_core_spec.md`、`docs/指令集表.md` MOV type 子表）。
 - **warp 级端口集合（概念已确认 2026-12-01）**：warp 级对外端口 = **WCU 端口 ∪ warp 内存控制器端口**的合集；上述 `block_x/block_y/grid_x/grid_y` 先接入 WCU，由 WCU 从**四个坐标输出端口** `wcu_block_x/wcu_block_y/wcu_grid_x/wcu_grid_y` 原样送出，作为 4 核 MOV type 0011–0110 的数据源（`docs/warp/wcu_spec.md` §2）。
 - **取指通道**：`PC.pc`(16) → `addr_in` → `g_raddr`(17) → 内存取指 → `g_rdata`(32) → 取高 24 位广播到 4 核指令端口。
 - **分支通道**：4 核各送 7 信号/组（`br_jump_addr/br_op/br_cond/br_uncond_attr/br_func/br_flags/br_mask`）→ BRU；BRU 输出 `bru_jump_addr`(16) + `bru_jump_req`(1) → PC **跳转 mux 一路**，以及 `bru_en`(4) → 4 核使能端口。
@@ -45,3 +45,4 @@
 - 2026-12-01：**新增 WCU**（见 `docs/warp/wcu_spec.md`）—— 工作/待机状态机 + `state`/`task`/`wcu_jump_addr`/`wcu_jump_req`/`pc_mux_sel`；**PC 跳转地址改二选一 mux**：`pc_mux_sel=0` 取 BRU、`=1` 取 WCU（见 `docs/warp/pc_spec.md` §2）。未写代码。
 - 2026-12-01（追加）：WCU 新增**地址读取端口 `task_addr`**（来自全局调度器的 kernel 地址，原样输出给 PC）与 **4 个坐标端口** `grid_x/grid_y/block_x/block_y`（16bit）；**warp 级端口集合 = WCU 端口 ∪ warp 内存控制器端口**。
 - 2026-12-01（追加）：坐标经 WCU **四个坐标输出端口** `wcu_block_x/wcu_block_y/wcu_grid_x/wcu_grid_y` 原样送出，作为 4 核 **MOV type 0011–0110** 的数据源。未写代码。
+- 2026-12-02（追加）：`warp_id` 改为**每个 warp 写死的固定编号**（不再由调度器下发、不走端口）。

@@ -146,7 +146,7 @@
 - 访存协议（地址/栈/读响应时序）与原子协议（见 `docs/memory/memory_spec.md`）。
 - SYNC 的阻塞/栅栏语义。
 - 标志端口 valid 位的精确语义。
-- MOV type=0010（warp_id）来源：**warp 级输入端口 `warp_id`(16)**，2D 编号（x 高8/y 低8），4 核共享，调度器分配、默认 0（2026-11-28 已定，替代此前「写死」）。
+- MOV type=0010（warp_id）来源：**每个 warp 写死的固定编号**（2D 编号，x 高8/y 低8，4 核共享；**2026-12-02 起由槽位本地常量提供、不走端口、不再由调度器下发**；替代此前「写死→调度器分配」）。
 - 对外接口形态、运行方式、验收标准（项目级，见 `docs/open_items.md` E1–E3）。
 
 ## 5. 变更记录
@@ -162,3 +162,4 @@
 - 2026-11-28：MOV type 0001=**warp_thread_id**（2D 编号，x 高 8 位、y 低 8 位；4 线程 warp 核 k→x=k>>1、y=k&1，值 `(x<<8)|y`）；type 0010=**warp_id**（warp 级输入端口，2D 编号同打包，4 核共享，默认 0）。均 16bit 写入 rd=f1。详见 `docs/指令集表.md` MOV type 子表。**已落码实现**（`warp_thread_id()` + `GpuSystem::set_warp_inputs`，cargo build 通过并实测）。
 - 2026-12-01：**与 `docs/core/core_components.md` 合并**——内部组成总图（§1.1）与组件清单（§1.2）并入本文档；`core_components.md` 删除；关联引用更新为本文档。
 - 2026-12-01：MOV type 0011–0110 的数据源口径更新为 **WCU 四个坐标输出端口**（`wcu_block_x/wcu_block_y/wcu_grid_x/wcu_grid_y`），见 `docs/warp/wcu_spec.md` §2.2 与 `docs/指令集表.md` MOV type 子表。
+- 2026-12-02：MOV type 0010 `warp_id` 改为**每个 warp 写死的固定编号**（槽位本地常量，不走端口）。

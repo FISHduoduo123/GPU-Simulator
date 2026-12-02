@@ -48,10 +48,12 @@ GPU/
 | WCU（warp 控制单元） | `docs/warp/wcu_spec.md` | — | 工作/待机状态机；`task_addr`=调度器 kernel 地址；4 坐标输出作 MOV type 0011–0110 数据源；PC 跳转 mux 已定 |
 | Warp 内存接口 | `docs/warp/warp_mem_if_spec.md` | — | 设计中；同地址 STR 优先级 0>1>2>3 已定 |
 | 全局内存控制器 | `docs/memory/global_mem_controller_spec.md` | — | 设计中（分支 design/memory-decouple） |
-| 全局调度器 | `docs/scheduler_spec.md` | — | 设计中；block→4 槽位 FIFO 已定 |
+| 全局调度器 | `docs/scheduler_spec.md` | — | 设计中；4 任务包端口 + 3 读口 + `cfg_base_addr` 已定；block 配置列表格式已定（汇编器产出） |
+| GPU 顶层 | `docs/gpu_spec.md` | — | 顶层端口 `start`/`done`/`cfg_addr` 已定；内部装配/全局内存控制器待细说 |
 
 ## 文档
 
 - [`docs/指令集表.md`](docs/指令集表.md) — 24bit 指令集权威字段表（每条指令的编码与字段含义）
+- [`docs/gpu_spec.md`](docs/gpu_spec.md) — GPU 顶层端口（`start`/`done`/`cfg_addr`）与内部装配
 - 顶层索引：`docs/PROJECT_STATUS.md`（交接框架 + 文档指针）、`docs/coding_roadmap.md`（编码就绪清单）、`docs/open_items.md`（架构待办总表 A–E）
 - `docs/` 下另有各模块规格（core / warp / memory）与 Mermaid 架构图（`docs/diagrams/`）

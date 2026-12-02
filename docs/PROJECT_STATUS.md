@@ -31,7 +31,8 @@
 | `docs/warp/warp_spec.md` | Warp 组成：4 核心 + BRU + PC + 内存接口 构成一个 warp |
 | `docs/warp/warp_mem_if_spec.md` | **warp 级内存控制接口**（汇聚 4 核访存/栈/取指请求，warp 内仲裁后连全局内存控制器；同地址 STR 优先级 0>1>2>3 已定） |
 | `docs/warp/wcu_spec.md` | **Warp 控制单元 WCU**（工作/待机状态机；`core_status`×4 + `task` 入；`state`/`wcu_jump_addr`/`wcu_jump_req`/`pc_mux_sel` 出；停后待机、收任务再工作） |
-| `docs/scheduler_spec.md` | **GPU 全局调度器**（block→4 个 warp 槽位，FIFO；输入=内存 block 列表+命令行 grid；1 block=1 warp=4 核；格式/输出/释放待细说） |
+| `docs/gpu_spec.md` | **GPU 顶层**（端口 `start`/`done`/`cfg_addr`；内部=调度器 + 4 warp 槽位 + 全局内存控制器） |
+| `docs/scheduler_spec.md` | **GPU 全局调度器**（block→4 个 warp 槽位，FIFO；**2026-12-02 输出已定**=4 个任务包端口固定对应 4 槽位，每端口 task/task_addr/grid/block 坐标，不含 warp_id；派发看槽位 WCU `state=待机`；**新增 3×32bit 读数据口 + 3×16bit 读地址口 + 16bit `cfg_base_addr`**；读配置项：`addr/addr+2/addr+4`→3 读口，32bit 按高16/低16 拆入 6 个寄存器（代码起始/下个 kernel 列表/block_xy/grid_xy）；block 配置列表格式已定（汇编器产出，待对齐）） |
 | `docs/coding_roadmap.md` | 编码就绪清单（模块↔源码↔规格、顺序、测试点、待确认项汇总） |
 | `docs/open_items.md` | **架构待办总表**（跨文档未完成项 A–E 分类汇总） |
 | `docs/指令集表.md` | **指令集表**（24bit 编码权威字段表：位布局 op=I[23:20] + f1..f5、各指令字段语义、取指/PC 对齐；已由用户逐条确认） |
@@ -98,3 +99,6 @@
 - 2026-12-01：**WCU 升级为工作/待机状态机**，并给 PC 跳转地址加二选一 mux（`docs/warp/wcu_spec.md`、`docs/warp/pc_spec.md` §2）—— 复位=待机；待机+`task=1`→工作并 PC 跳 WCU 地址（`pc_mux_sel=1`）；所有核心 `status≠00`→待机；状态输出 `state`(0=工作/1=待机)；`task_addr` 来源待完善。未写代码。
 - 2026-12-01（追加）：WCU 新增**地址读取端口 `task_addr`**（来自全局调度器的 kernel 地址，WCU 原样输出给 PC，16bit）与**四个坐标输入端口** `grid_x/grid_y/block_x/block_y`（各 16bit，来自 warp 级端口集合 = WCU 端口 ∪ warp 内存控制器端口，概念已确认）。落盘 `wcu_spec.md`/`warp_spec.md`；未写代码、未提交。
 - 2026-12-01（追加）：WCU 新增**四个坐标输出端口** `wcu_block_x/wcu_block_y/wcu_grid_x/wcu_grid_y`（各 16bit，原样送出读入的坐标），作为 4 核 **MOV type 0011–0110** 的数据源；`wcu_spec.md` §2/§4/§5、`warp_spec.md`、`指令集表.md` MOV type 子表、`thread_core_spec.md` MOV 行/§5、`open_items.md` D5、`coding_roadmap.md`、`README.md` 已同步。
+- 2026-12-02：**调度器输出定案**——4 个「分配任务包」端口固定对应 4 槽位，每端口 `task`(1)+`task_addr`(16)+`grid_x/grid_y/block_x/block_y`(各16)，**不含 warp_id**（各 warp 写死固定编号）；派发看槽位 WCU `state=待机`。未写代码。
+- 2026-12-02（追加）：调度器新增 **3×32bit 读数据口 `rd_data0/1/2` + 3×16bit 读地址口 `rd_addr0/1/2`**（一一配对，单周期组合读，用途预留）。未写代码。
+- 2026-12-02（追加）：**GPU 顶层端口定案**——`start`(输入 1bit)、`done`(输出 1bit，两根独立)、`cfg_addr`(输入 16bit = block 配置列表基地址，接入调度器新增的 `cfg_base_addr`)；新建 `docs/gpu_spec.md`。调度器新增 **16bit 地址输入 `cfg_base_addr`**。未写代码、未提交。
