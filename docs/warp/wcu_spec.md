@@ -40,6 +40,8 @@ WCU 位于 warp 顶层，接收 4 个线程核心的系统状态，内部实现�
 | `wcu_block_x` / `wcu_block_y` / `wcu_grid_x` / `wcu_grid_y` | 输出（各 1 路） | 各 16bit | 四个坐标输出端口：**把 §2.1 读入的 block/grid 坐标原样输出**，作为 4 核 **MOV type 0011–0110** 的数据源（`docs/指令集表.md` MOV type 子表） |
 | `wcu_jump_req` | 输出 | 1bit | 进入工作时发出，请求 PC 跳到 `wcu_jump_addr` |
 | `pc_mux_sel` | 输出 | 1bit | PC 跳转地址 mux 选择：`1=取 WCU 地址` / `0=取 BRU 地址` |
+| `init` | 输出 | 1bit | **初始信号**（给 BRU 的 `br_init`）：进入工作时置 1，使 BRU **下周期**把 4 核使能全部置 1（2026-12-02） |
+| `mem_en` | 输出 | 1bit | **内存接口使能**（给 warp 内存控制接口 `enable`）：工作且收到新 block → 置 1（下周期使能打开）；收到全部核心停机（进入待机）→ 置 0（下周期使能关闭）（2026-12-02） |
 
 ## 3 功能与行为
 
@@ -64,6 +66,18 @@ WCU 位于 warp 顶层，接收 4 个线程核心的系统状态，内部实现�
 - PC 的 `jump_addr` 输入改为**二选一 mux**：`pc_mux_sel=0` → BRU `bru_jump_addr`；`pc_mux_sel=1` → WCU `wcu_jump_addr`。
 - 正常执行期间 `pc_mux_sel=0`，PC 完全由 BRU 裁决；仅在「待机收到任务」那一刻切到 WCU 地址。
 
+### 3.4 启动时序（2026-12-02 用户描述）
+
+- WCU 收到调度器发来的启动（`task=1`）后：**开始初始化内部组件单元**。
+- **本周期（组合）**：根据读来的端口设置 mux（`pc_mux_sel=1`）、设置 PC（取 `wcu_jump_addr`），并置 `init=1` 给 BRU。
+- **下个周期上升沿**：PC 设置好（跳到新任务入口）；BRU 收到 `init` 后 `bru_en` 全置 1（4 核恢复执行）。
+
+### 3.5 内存接口使能 `mem_en`（2026-12-02）
+
+- 输出 **1bit `mem_en`** 接 warp 内存控制接口的 `enable`。
+- 收到**全部核心停机**（4 核 status≠00，本次判定进入待机）→ 下周期 `mem_en` 置 **0（关闭）**。
+- 收到**新 block**（待机 + task=1 → 工作，即阶段 C）→ 下周期 `mem_en` 置 **1（打开）**。
+
 ## 4 待确认 · 悬置
 
 - **`task_addr` 已确认**：地址读取端口 = 读入**全局调度器**给的 kernel 地址，WCU 直接作为 `wcu_jump_addr` 输出给 PC（16bit）。
@@ -78,3 +92,5 @@ WCU 位于 warp 顶层，接收 4 个线程核心的系统状态，内部实现�
 - 2026-12-01：**升级为状态机**——复位=待机；待机+task=1→工作（PC 跳 WCU 地址）；所有核心 `status≠00`→待机；新增 `task`(1bit 入)、`state`(1bit 出, 0=工作/1=待机)、`wcu_jump_addr`、`wcu_jump_req`、`pc_mux_sel`；PC 跳转地址加 mux（BRU / WCU 二选一）。`task_addr` 来源待完善。
 - 2026-12-01（追加）：**地址读取端口 `task_addr` 已确认**——读入来自全局调度器的 kernel 地址，WCU 原样输出给 PC；新增 **4 个坐标输入端口** `grid_x/grid_y/block_x/block_y`（各 16bit），来自 **warp 级端口集合**（= WCU 端口 ∪ warp 内存控制器端口）。
 - 2026-12-01（追加）：新增 **4 个坐标输出端口** `wcu_block_x/wcu_block_y/wcu_grid_x/wcu_grid_y`（各 16bit，原样送出输入端口的坐标），作为 4 核 **MOV type 0011–0110** 的数据源。
+- 2026-12-02：新增**初始信号输出** `init`（1bit，接 BRU `br_init`）；新增 **§3.4 启动时序**——收到 task 后本周期组合设 mux/PC 并置 `init=1`，下周期上升沿 PC 生效、BRU 全使能。
+- 2026-12-02（追加）：新增输出 **`mem_en`（1bit，接 warp 内存控制接口 `enable`）**——全部核心停机（进待机）→ 下周期置 0 关闭；收到新 block（进工作）→ 下周期置 1 打开；新增 §3.5。
