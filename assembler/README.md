@@ -1,12 +1,12 @@
 # GPU 汇编编译器（assembler）
 
-`D:\Codes\GPU` 主工程下的**独立 Rust 子项目（纯 std，无第三方依赖）**：把 GPU 汇编源文件（`.asm`）编译为 24bit 指令流 + 整段半字内存镜像，输出简易文本十六进制文件（`.hex`），并在编译成功时向 stdout 打印三段 ASCII 报告。
+`D:\Codes\GPU` 主工程下的**独立 Rust 子项目（纯 std，无第三方依赖）**：把 GPU 汇编源文件（`.asm`）编译为 24bit 指令流 + 整段半字内存镜像，输出简易文本十六进制文件（`.hex`），并在编译成功时向 stdout 打印四段 ASCII 报告。
 
 | 项 | 说明 |
 |---|---|
-| 交付形态 | 命令行：`assembler <输入.asm> <输出.hex>`（即 `cargo run -- <in.asm> <out.hex>`） |
-| 源码 | 单文件 `src/main.rs`（~2980 行，含内联单元测试） |
-| 状态 | 26 个单元测试全绿，clippy / fmt 干净 |
+| 交付形态 | 命令行：`assembler <输入.asm> <输出.hex>`（即 `cargo run -- <in.asm> <out.hex>`）；另有 **Python 版**（§1.1） |
+| 源码 | Rust：单文件 `src/main.rs`（~2980 行，含内联单元测试）；Python：单文件 `py/assembler.py`（~1820 行，纯标准库） |
+| 状态 | 26 个单元测试全绿，clippy / fmt 干净；Python 版与 Rust 版对拍一致 |
 
 ---
 
@@ -23,8 +23,22 @@ cargo run -- examples/macro_test.asm target/m.hex     # 宏系统示例
 **快速编译（免输路径）**：`compile.bat` —— 把一个或多个 `.asm` 文件**拖到 `compile.bat` 图标上**（或 `compile.bat <a.asm> [b.asm ...]`），每个输入自动在同目录生成同名 `.hex`；优先用已编译的 `target\release\assembler.exe`，没有则自动 `cargo build --release` 一次再逐个编译。
 
 - 错误与警告走 **stderr**（带 `文件:行号` 定位）；成功退出码 0。
-- 编译**成功**时向 **stdout** 打印 `=== 内存结构 ===` / `=== 宏列表 ===` / `=== 标签列表 ===` 三张 ASCII 表格（§6）。
+- 编译**成功**时向 **stdout** 打印 `=== 内存结构 ===` / `=== 启动列表区 ===` / `=== 宏列表 ===` / `=== 标签列表 ===` 四张 ASCII 表格（§6）。
 - `#include "..."` 相对**输入 .asm 所在目录**解析；找不到只告警、不报错。
+
+### 1.1 Python 版
+
+`py/assembler.py` 是 Rust 版的**功能等价移植**（纯 Python 标准库，无需第三方依赖，也无需 Rust 工具链）：
+
+```bash
+cd assembler
+python py/assembler.py examples/asm.asm target/asm.hex          # 最简示例
+python py/assembler.py examples/macro_test.asm target/m.hex     # 宏系统示例
+```
+
+- 输出 `.hex`、stdout 四段报告、stderr 告警/错误定位，均与 Rust 版**逐字节一致**（已用 `examples/asm.asm`、`examples/macro_test.asm` 及带 `.CONFIG` 的双 kernel 用例对拍）。
+- 唯一系统层差异：`#include` 缺失告警括号内的 OS 错误文本（Rust 取 Windows 本地化文本、Python 取 C 英文），不影响行为。
+- 需要 Rust 工具链时用 Rust 版；需要零依赖、随处可跑时用 Python 版。
 
 ---
 
@@ -208,13 +222,14 @@ FP16 func：HADD=0, HSUB/CMP=1, HMUL=2, HRECIP=3, HFMA=4, HMAX=5, HMIN=6, HCVT=7
 - 每项为该半字的 16bit 值（4 位十六进制，大端直读）。
 - 内容为整段连续内存：数据区（地址 0 起）→ 各 kernel 局部静态区 → 各 kernel 指令区。
 
-## 6. stdout 三段报告（仅编译成功时）
+## 6. stdout 四段报告（仅编译成功时）
 
 ASCII 表格，列宽按终端显示宽度计算（CJK 计 2 列），边框严格对齐：
 
 - **① 内存结构**：各区域 名 / 起始 / 结束 / 大小(半字) + 总计。
-- **② 宏列表**：宏定义（名 / 参数 / `文件:行号`）+ 宏调用展开点（调用位置 → 展开自 / 行流段，含嵌套）。
-- **③ 标签列表**：`标签 → 半字地址(十六进制)`，按地址升序。
+- **② 启动列表区**：各 kernel 的 入口地址 / next / grid_x / grid_y / block_x / block_y / 是否有 .CONFIG。
+- **③ 宏列表**：宏定义（名 / 参数 / `文件:行号`）+ 宏调用展开点（调用位置 → 展开自 / 行流段，含嵌套）。
+- **④ 标签列表**：`标签 → 半字地址(十六进制)`，按地址升序。
 
 ## 7. 目录结构
 
@@ -224,7 +239,8 @@ assembler/
 ├── .gitignore
 ├── compile.bat        # 拖拽一个或多个 .asm 到此脚本，逐个编译出同名 .hex（见 §1）
 ├── README.md
-├── src/main.rs        # 全部源码（单文件 + 内联测试）
+├── src/main.rs        # Rust 全部源码（单文件 + 内联测试）
+├── py/assembler.py    # Python 版（纯标准库，与 Rust 版对拍一致）
 └── examples/          # asm.asm / macro_test.asm / gpu_core.inc
 ```
 
