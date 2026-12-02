@@ -232,3 +232,7 @@ assembler/
 ├── py/assembler.py    # Python 版（纯标准库，与 Rust 版对拍一致）
 └── examples/          # asm.asm / macro_test.asm / gpu_core.inc
 ```
+
+## 8. 版本历史
+
+- **v1.0.0（第一代）**：首个正式版本。支持 `.asm → .hex` 编译、宏系统（`.DEFINE`/`.define`/`.macro`）、每 kernel 6 半字启动列表区（`.CONFIG`）、stdout 四段报告，提供 Rust 与 Python 双实现。
