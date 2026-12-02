@@ -98,14 +98,35 @@ mat_C : .space 4*2
 - **未命中任何指令/宏的大写标识符行**（`.kernel` 内）→ 跳过并向 stderr 告警（不报错）。
 - **未定义的标识符/常量/参数**（如 `\(rs)` 而形参无 rs）→ 报错并带 `文件:行号`。
 
-### 2.6 指令书写规则
+### 2.6 `.CONFIG` 配置段（kernel 内，生成每 kernel 的启动列表区）
+
+```
+.kernel mat_add :
+.CONFIG
+grid_x = 32
+grid_y = 16
+warp_thread_x = 8
+warp_thread_y = 4
+next_kernel = mat_scale        # 可选：下一个 kernel 名（链引用）
+LDI r1 7
+DONE
+```
+
+- `.CONFIG` 必须位于某个 `.kernel` 内（否则报错）；每个 kernel 至多一个 `.CONFIG` 段。
+- 键值 `key = value`，每行一条：`grid_x` / `grid_y` / `warp_thread_x` / `warp_thread_y` 为数值（可用表达式），`next_kernel` 为**下一个 kernel 的名字**（编译器解析成其入口地址）。`grid_x/grid_y` 或 `warp_thread_x/warp_thread_y` 缺省/为 0 时报错。
+- **每个 kernel（无论有无 `.CONFIG`）都固定带一个 6 半字的「启动列表区」**，紧贴该 kernel 指令之前（kernel 内部排列 = 启动列表区 → 局部静态区 → 指令区）。6 项：`code_start`(本 kernel 代码起始) / `next`(下一 kernel 启动列表基址，无则 `0` / `grid_x` / `grid_y` / `block_x` / `block_y`。
+- 有 `.CONFIG` 时，`grid_x/grid_y/warp_thread_x/warp_thread_y` 取配置值、`next` 取 `next_kernel` 名解析出的地址；**没有 `.CONFIG` 的 kernel 也占 6 半字**，grid/block 填 0。`next` **未填/无下一个 kernel 时一律记 `0`**。
+- **`block_x = grid_x ÷ warp_thread_x`、`block_y = grid_y ÷ warp_thread_y`（逐轴整数除法，不乘 warp）**；`grid/warp_thread` 为 0 时报错，不能整除时向 stderr 告警并按整数除法截断。
+- 调度器据此以 FIFO 链式调度各 kernel（详见 `docs/scheduler_spec.md` §4）。
+
+### 2.7 指令书写规则
 
 - **助记符大写**（`ADD`、`DONE`…）。寄存器 `r0–r15` **大小写皆可**。
 - **操作数空格分隔、不用逗号**：`ADD r1 r2 r3`。
 - **H 字段**（type / cond / func）用**整数常量**写，不写 `EQ` 等符号名。
 - 仅「H 可变」的指令在**行尾显式写 H 整数**（如 `MOV r1 r2 2`、`BRA LOOP 0`、`HLTF 3`）；H 固定/未用的指令不写，编译器自动填 0。
 
-### 2.7 指令操作数形式表
+### 2.8 指令操作数形式表
 
 | 指令 | 操作数 | 说明 |
 |---|---|---|
@@ -128,6 +149,7 @@ mat_C : .space 4*2
 | `HLTF cond` `DONEF cond` | 1 | cond 4bit 整数 |
 
 - **分支 / CALL 目标**：标签名（查符号表）或 16bit 数值表达式，编码进 f1..f4（`addr<<4`），f5 留属性/cond。
+- **r15 告警**：`r15` 是栈基址（PUSH/POP 以其为栈指针）。读内存类指令（`LDR`/`POP`/`ATADD`/`ATSWAP`/`ATCAS`）若目的寄存器是 `r15`，编译器在 stderr 打警告（不报错，照常编码）。
 - 完整 40 条助记符见 `KNOWN_MNEMONICS`（`src/main.rs` 内）。
 
 ---
@@ -138,14 +160,17 @@ mat_C : .space 4*2
 
 ```
 地址 0 ── 全局数据区 (.DATA) ──┐ 每 .half 值 +1，.space N 占 N 个半字
+        ── kernel0 启动列表区 ─┼ 固定 6 半字（见 §2.6）
         ── kernel0 局部静态区 ─┼ 宏展开出的 .half/.space 落在此
         ── kernel0 指令区 ─────┤ 每条 24bit 指令占 2 个半字地址（PC 步长 +2）
+        ── kernel1 启动列表区 ─┤ （每个 kernel 都有）
         ── kernel1 局部静态区 ─┤
         ── kernel1 指令区 ─────┘
 ```
 
 - 指令 24bit `I` 跨两半字存放（大端）：低地址半字 = `I[23:8]`，高地址半字 = `I[7:0]`。
 - 数据与指令同处一段连续半字内存，同字节序（大端）。
+- **每个 kernel 都带一个 6 半字的启动列表区**（无论有无 `.CONFIG`），紧贴该 kernel 局部静态区之前。
 
 ## 4. 指令编码（24bit）
 

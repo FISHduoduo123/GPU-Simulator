@@ -10,29 +10,38 @@ if "%~1"=="" (
 )
 cd /d "%~dp0"
 set "BIN=target\release\assembler.exe"
+set "RUSTUP_TOOLCHAIN=stable-x86_64-pc-windows-gnu"
+set "CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=gcc"
 if not exist "%BIN%" (
-  echo Building release binary...
+  echo Building release binary with GNU toolchain, please wait ...
   cargo build --release
-  if errorlevel 1 ( echo cargo build failed. & pause & exit /b 1 )
+  if errorlevel 1 goto :buildfail
 )
 set "FAILED=0"
 :loop
 if "%~1"=="" goto :done
-call :compile_one "%~1"
-if errorlevel 1 set "FAILED=1"
-shift
-goto :loop
-:done
-echo.
-if "%FAILED%"=="1" ( echo Some files FAILED. ) else ( echo All files compiled OK. )
-pause
-exit /b %FAILED%
-
-:compile_one
 set "IN=%~f1"
 set "OUT=%~dpn1.hex"
 echo --- %IN%
 "%BIN%" "%IN%" "%OUT%"
-if errorlevel 1 ( echo FAILED: %IN% & exit /b 1 )
-echo OK -^> %OUT%
-exit /b 0
+if errorlevel 1 (
+  echo FAILED: %IN%
+  set "FAILED=1"
+) else (
+  echo OK -^> %OUT%
+)
+shift
+goto :loop
+:done
+echo.
+if "%FAILED%"=="1" (
+  echo Some files FAILED.
+) else (
+  echo All files compiled OK.
+)
+pause
+exit /b %FAILED%
+:buildfail
+echo cargo build failed.
+pause
+exit /b 1

@@ -140,6 +140,46 @@ pub struct Kernel {
     /// kernel 内局部静态区（宏展开出的 `.space`/`.half`），地址在指令之前。
     pub data: Vec<DataItem>,
     pub instrs: Vec<Instr>,
+    /// `.CONFIG` 属性段（可选）。有配置的 kernel 会在镜像末尾生成一条 block 配置项。
+    pub config: Option<KernelConfig>,
+}
+
+/// `.CONFIG` 属性段：GPU block 调度配置（编译期写入 block 配置列表）。
+#[derive(Debug, Clone)]
+pub struct KernelConfig {
+    /// grid 总线程数（x 方向）。
+    pub grid_x: u32,
+    /// grid 总线程数（y 方向）。
+    pub grid_y: u32,
+    /// 每个 block 的线程数（x 方向，即 blockDim.x）。
+    pub warp_thread_x: u32,
+    /// 每个 block 的线程数（y 方向，即 blockDim.y）。
+    pub warp_thread_y: u32,
+    /// 链式下一个 kernel 的名字（`None` = 不链，此 kernel 为链尾）。
+    pub next_kernel: Option<String>,
+    pub line: usize,
+}
+
+impl KernelConfig {
+    /// block 数量（x 方向）= grid_x ÷ warp_thread_x。
+    pub fn block_x(&self) -> u32 {
+        self.grid_x / self.warp_thread_x
+    }
+    /// block 数量（y 方向）= grid_y ÷ warp_thread_y。
+    pub fn block_y(&self) -> u32 {
+        self.grid_y / self.warp_thread_y
+    }
+    /// 空白模板（`.CONFIG` 行创建，后续 `key = value` 逐项填充）。
+    fn empty(line: usize) -> Self {
+        KernelConfig {
+            grid_x: 0,
+            grid_y: 0,
+            warp_thread_x: 0,
+            warp_thread_y: 0,
+            next_kernel: None,
+            line,
+        }
+    }
 }
 
 /// 一条指令（助记符已解析，操作数为原始 token 串，待 encode 解析）。
@@ -789,6 +829,14 @@ pub fn expand(table: &DefineTable, program: &[SourceLine]) -> Result<Expansion> 
     for sl in program {
         for lab in extract_label_defs(sl.text.trim()) {
             known_labels.insert(lab);
+        }
+        // `.kernel NAME :` 的 kernel 名也是合法引用（如 `.CONFIG next_kernel`）
+        let t = sl.text.trim();
+        if let Some(rest) = t.strip_prefix(".kernel") {
+            let name = rest.trim().trim_end_matches(':').split_whitespace().next();
+            if let Some(name) = name {
+                known_labels.insert(name.to_string());
+            }
         }
     }
     let mut e = Expander {
@@ -1616,6 +1664,7 @@ fn mem_str(op: &[String], line: usize, symbols: &HashMap<String, u16>) -> Result
 fn mem_ldr(op: &[String], line: usize, symbols: &HashMap<String, u16>) -> Result<u32> {
     require(op, 3, "LDR 需要 3 个操作数: 目的 基址 偏移", line)?;
     let f1 = parse_reg(&op[0], line)?;
+    warn_r15_dest(f1, "LDR", line);
     let f3 = parse_reg(&op[1], line)?;
     let f4 = mem_off(&op[2], symbols, line)?;
     Ok(build(0xA, f1, 0, f3, f4, 0x1))
@@ -1628,11 +1677,13 @@ fn mem_push(op: &[String], line: usize) -> Result<u32> {
 fn mem_pop(op: &[String], line: usize) -> Result<u32> {
     require(op, 1, "POP 需要 1 个操作数: 目的", line)?;
     let f1 = parse_reg(&op[0], line)?;
+    warn_r15_dest(f1, "POP", line);
     Ok(build(0xA, f1, 0, 0, 0, 0x3))
 }
 fn mem_at(op: &[String], func: u32, line: usize, symbols: &HashMap<String, u16>) -> Result<u32> {
     require(op, 4, "原子操作需要 4 个操作数: 目的 值 基址 偏移", line)?;
     let f1 = parse_reg(&op[0], line)?;
+    warn_r15_dest(f1, "原子操作", line);
     let f2 = parse_reg(&op[1], line)?;
     let f3 = parse_reg(&op[2], line)?;
     let f4 = mem_off(&op[3], symbols, line)?;
@@ -1641,10 +1692,19 @@ fn mem_at(op: &[String], func: u32, line: usize, symbols: &HashMap<String, u16>)
 fn mem_atcas(op: &[String], line: usize, symbols: &HashMap<String, u16>) -> Result<u32> {
     require(op, 4, "ATCAS 需要 4 个操作数: 目的 比较值 基址 新值", line)?;
     let f1 = parse_reg(&op[0], line)?;
+    warn_r15_dest(f1, "ATCAS", line);
     let f2 = parse_reg(&op[1], line)?;
     let f3 = parse_reg(&op[2], line)?;
     let f4 = mem_off(&op[3], symbols, line)?;
     Ok(build(0xA, f1, f2, f3, f4, 0x6))
+}
+
+/// r15 是栈基址寄存器（PUSH/POP 以 r15 为栈指针）。读内存类指令若以 r15 为目的寄存器，
+/// 读出的值会覆盖栈指针，后续 PUSH/POP 会写到错误地址——这里只警告、不报错。
+fn warn_r15_dest(f1: u32, mnemonic: &str, line: usize) {
+    if f1 == 15 {
+        eprintln!("[assembler] 警告: 行 {line}: {mnemonic} 的目的寄存器是 r15（栈基址），读内存结果会覆盖栈指针，PUSH/POP 将访问错误地址");
+    }
 }
 
 /// 访存偏移：4bit（寄存器或整数）。
@@ -1721,6 +1781,19 @@ mod tests_encode {
             0xA_0_2_0_0_2
         );
     }
+    #[test]
+    fn enc_mem_r15_dest_warns_but_encodes() {
+        // 目的寄存器 r15 只告警不报错，编码照常（LDR r15 r0 0 → f1=15, func=1）
+        assert_eq!(
+            encode_instr(&ins("LDR", &["r15", "r0", "0"]), &syms()).unwrap(),
+            0xA_F_0_0_0_1
+        );
+        // ATCAS 目的 r15 同样只告警
+        assert_eq!(
+            encode_instr(&ins("ATCAS", &["r15", "r1", "r2", "0"]), &syms()).unwrap(),
+            0xA_F_1_2_0_6
+        );
+    }
 }
 // ==================== 模块: parse ====================
 // 解析器：将预处理后的行序列解析为 AST（`Program`）。
@@ -1736,6 +1809,7 @@ pub fn parse(lines: &[SourceLine]) -> Result<Program> {
     let mut data: Vec<DataItem> = Vec::new();
     let mut kernels: Vec<Kernel> = Vec::new();
     let mut in_data = false;
+    let mut in_config = false;
     let mut cur: Option<Kernel> = None;
     let mut pending_label: Option<String> = None;
 
@@ -1762,6 +1836,46 @@ pub fn parse(lines: &[SourceLine]) -> Result<Program> {
         }
         let toks: Vec<&str> = text.split_whitespace().collect();
         let first = toks[0];
+
+        // `.CONFIG` 属性段：必须位于 `.kernel` 内，后续 `key = value` 逐行填充。
+        if first == ".CONFIG" {
+            let k = cur
+                .as_mut()
+                .ok_or_else(|| AsmError::at(line, ".CONFIG 必须位于 .kernel 内"))?;
+            if k.config.is_some() {
+                return Err(AsmError::at(
+                    line,
+                    format!(".kernel {} 重复的 .CONFIG", k.name),
+                ));
+            }
+            k.config = Some(KernelConfig::empty(line));
+            in_config = true;
+            continue;
+        }
+        // 配置模式：`key = value`；遇到非配置行则退出配置模式并按正常语法处理该行。
+        if in_config {
+            if let Some((key, val)) = text.split_once('=') {
+                let key = key.trim();
+                let val = val.trim();
+                let k = cur.as_mut().unwrap();
+                let cfg = k.config.as_mut().unwrap();
+                match key {
+                    "grid_x" => cfg.grid_x = parse_cfg_u32(val, line)?,
+                    "grid_y" => cfg.grid_y = parse_cfg_u32(val, line)?,
+                    "warp_thread_x" => cfg.warp_thread_x = parse_cfg_u32(val, line)?,
+                    "warp_thread_y" => cfg.warp_thread_y = parse_cfg_u32(val, line)?,
+                    "next_kernel" => cfg.next_kernel = Some(val.to_string()),
+                    _ => {
+                        return Err(AsmError::at(
+                            line,
+                            format!(".CONFIG 未知配置项: {key}（可用 grid_x/grid_y/warp_thread_x/warp_thread_y/next_kernel）"),
+                        ))
+                    }
+                }
+                continue;
+            }
+            in_config = false; // 配置段结束，本行继续按正常语法解析
+        }
 
         // 段/标签声明：检测“冒号结尾”或“冒号独立 token”。
         // 形式 A: `name :`（k=toks, symbol 在前）
@@ -1828,8 +1942,10 @@ pub fn parse(lines: &[SourceLine]) -> Result<Program> {
                             line,
                             data: Vec::new(),
                             instrs: Vec::new(),
+                            config: None,
                         });
                         in_data = false;
+                        in_config = false;
                         pending_label = None;
                         continue;
                     }
@@ -1872,6 +1988,7 @@ pub fn parse(lines: &[SourceLine]) -> Result<Program> {
         if first == ".DATA" || first == ".data" {
             flush_kernel(&mut cur, &mut kernels);
             in_data = true;
+            in_config = false;
             pending_label = None;
             continue;
         }
@@ -1886,8 +2003,10 @@ pub fn parse(lines: &[SourceLine]) -> Result<Program> {
                 line,
                 data: Vec::new(),
                 instrs: Vec::new(),
+                config: None,
             });
             in_data = false;
+            in_config = false;
             pending_label = None;
             continue;
         }
@@ -1967,6 +2086,15 @@ fn parse_half_values(s: &str, line: usize) -> Result<Vec<i64>> {
         .flat_map(|part| part.split_whitespace())
         .map(|tok| eval(tok, line))
         .collect()
+}
+
+/// 解析 `.CONFIG` 的数值项（支持表达式），要求落在 16bit 无符号范围。
+fn parse_cfg_u32(s: &str, line: usize) -> Result<u32> {
+    let v = eval(s.trim(), line)?;
+    if !(0..=0xFFFF).contains(&v) {
+        return Err(AsmError::at(line, format!(".CONFIG 数值超出 16bit: {s}")));
+    }
+    Ok(v as u32)
 }
 
 /// 解析 `.space N` — N 为表达式，取非负整数值。
@@ -2117,6 +2245,48 @@ mod tests_parse {
             panic!("expected Half");
         }
     }
+    #[test]
+    fn config_section_parsed() {
+        // `.CONFIG` 在 kernel 内，逐行 `key = value`；遇指令则配置段结束
+        let lines = lines_of(vec![
+            ".kernel mat_add :",
+            ".CONFIG",
+            "grid_x = 32",
+            "grid_y = 16",
+            "warp_thread_x = 8",
+            "warp_thread_y = 4",
+            "next_kernel = mat_add",
+            "DONE",
+        ]);
+        let p = parse(&lines).unwrap();
+        let cfg = p.kernels[0].config.as_ref().expect("应有 .CONFIG");
+        assert_eq!(cfg.grid_x, 32);
+        assert_eq!(cfg.grid_y, 16);
+        assert_eq!(cfg.warp_thread_x, 8);
+        assert_eq!(cfg.warp_thread_y, 4);
+        assert_eq!(cfg.next_kernel.as_deref(), Some("mat_add"));
+        assert_eq!(cfg.block_x(), 4);
+        assert_eq!(cfg.block_y(), 4);
+        // 后续 DONE 仍是指令，不是配置
+        assert_eq!(p.kernels[0].instrs.len(), 1);
+        assert_eq!(p.kernels[0].instrs[0].mnemonic, "DONE");
+    }
+    #[test]
+    fn config_unknown_key_errors() {
+        let lines = lines_of(vec![".kernel k :", ".CONFIG", "foo = 1", "DONE"]);
+        let err = parse(&lines).unwrap_err();
+        assert!(err.msg.contains("未知配置项"), "got: {}", err.msg);
+    }
+    #[test]
+    fn config_outside_kernel_errors() {
+        let lines = lines_of(vec![".CONFIG", "grid_x = 1"]);
+        let err = parse(&lines).unwrap_err();
+        assert!(
+            err.msg.contains(".CONFIG 必须位于 .kernel 内"),
+            "got: {}",
+            err.msg
+        );
+    }
 }
 // ==================== 模块: layout ====================
 // 内存布局与符号解析。
@@ -2167,6 +2337,7 @@ pub fn layout(
     HashMap<String, u16>,
     Vec<HashMap<String, u16>>,
     Vec<InstrAddr>,
+    Vec<(u16, u16)>, // 每 kernel: (启动列表基址, 代码起始地址)
 )> {
     let mut symbols: HashMap<String, u16> = HashMap::new();
     let mut addr: u32 = 0;
@@ -2176,16 +2347,30 @@ pub fn layout(
         insert_data(&mut symbols, &mut addr, item)?;
     }
 
-    // 2) 各 kernel：先局部静态区（标签入该 kernel 局部表），再指令区（标签入全局表）
+    // 2) 各 kernel：先启动列表区（固定 6 半字），再局部静态区，再指令区
     let mut instr_addrs: Vec<InstrAddr> = Vec::new();
     let mut kernel_locals: Vec<HashMap<String, u16>> = Vec::new();
+    let mut kernel_bases: Vec<(u16, u16)> = Vec::new();
     for (ki, kernel) in prog.kernels.iter().enumerate() {
-        // 2a) kernel 局部静态区 → 局部符号表
+        // 2a) 启动列表区：固定 6 半字；标签不入符号表
+        let launch_base = addr as u16;
+        addr = addr
+            .checked_add(6)
+            .ok_or_else(|| AsmError::at(kernel.line, "启动列表区地址溢出"))?;
+        if addr > 0x10000 {
+            return Err(AsmError::at(
+                kernel.line,
+                "启动列表区超出半字地址空间 (65536)",
+            ));
+        }
+        // 2b) kernel 局部静态区 → 局部符号表
         let mut local: HashMap<String, u16> = HashMap::new();
         for item in &kernel.data {
             insert_data(&mut local, &mut addr, item)?;
         }
-        // 2b) kernel 指令区（每条指令占 2 个半字地址），指令标签入全局表
+        let code_start = addr as u16;
+        kernel_bases.push((launch_base, code_start));
+        // 2c) kernel 指令区（每条指令占 2 个半字地址），指令标签入全局表
         for (si, instr) in kernel.instrs.iter().enumerate() {
             if let Some(label) = &instr.label {
                 if addr > 0xFFFF {
@@ -2213,7 +2398,7 @@ pub fn layout(
         kernel_locals.push(local);
     }
 
-    Ok((symbols, kernel_locals, instr_addrs))
+    Ok((symbols, kernel_locals, instr_addrs, kernel_bases))
 }
 
 /// 为一个数据项（`.half`/`.space`，可能带标签）分配地址。
@@ -2288,19 +2473,21 @@ mod tests_layout {
                         line: 8,
                     },
                 ],
+                config: None,
             }],
         }
     }
     #[test]
     fn addr_calc_halfword() {
         let p = half_prog();
-        let (sym, _ks, ia) = layout(&p).unwrap();
-        // 半字寻址：.half 4 值占 4 个半字地址(0..3)；.space 8 占 8 个(4..11)；指令区 @12
+        let (sym, _ks, ia, _kb) = layout(&p).unwrap();
+        // 半字寻址：.half 4 值(0..3)；.space 8 个(4..11)；
+        // kernel 启动列表 6 个(12..17)；指令区 @18
         assert_eq!(sym["mat_A"], 0);
         assert_eq!(sym["mat_C"], 4);
-        assert_eq!(sym["loop"], 12);
-        assert_eq!(ia[0].addr, 12);
-        assert_eq!(ia[1].addr, 14); // 每条指令占 2 个半字地址
+        assert_eq!(sym["loop"], 18);
+        assert_eq!(ia[0].addr, 18);
+        assert_eq!(ia[1].addr, 20); // 每条指令占 2 个半字地址
     }
 
     #[test]
@@ -2332,15 +2519,17 @@ mod tests_layout {
                     operands: vec![],
                     line: 6,
                 }],
+                config: None,
             }],
         };
-        let (sym, ks, ia) = layout(&p).unwrap();
-        // 全局数据区 g 占地址 0..1；kernel 局部静态区 loc@2 (4 半字) loc2@6 (2 半字) 入局部表；指令 @8
+        let (sym, ks, ia, _kb) = layout(&p).unwrap();
+        // 全局数据区 g @0..1；kernel 启动列表 6 个 @2..7；
+        // kernel 局部静态区 loc@8 (4 半字) loc2@12 (2 半字) 入局部表；指令 @14
         assert_eq!(sym["g"], 0);
-        assert_eq!(ks[0]["loc"], 2);
-        assert_eq!(ks[0]["loc2"], 6);
-        assert_eq!(sym["start"], 8);
-        assert_eq!(ia[0].addr, 8);
+        assert_eq!(ks[0]["loc"], 8);
+        assert_eq!(ks[0]["loc2"], 12);
+        assert_eq!(sym["start"], 14);
+        assert_eq!(ia[0].addr, 14);
     }
 }
 // ==================== 模块: output ====================
@@ -2432,8 +2621,29 @@ mod tests_output {
 //
 // 地址口径：**半字寻址**，一个地址 = 一个 16bit 半字；每条指令占 2 个地址。
 
+/// 一个 kernel 的启动列表区内容（报告用）。
+#[derive(Debug)]
+pub struct LaunchList {
+    /// kernel 名字。
+    pub name: String,
+    /// ① 本 kernel 代码起始地址。
+    pub code_start: u16,
+    /// ② 下一个 kernel 启动列表基址（0 = 不链/链尾）。
+    pub next: u16,
+    /// ③ grid_x。
+    pub grid_x: u16,
+    /// ④ grid_y。
+    pub grid_y: u16,
+    /// ⑤ block_x（=grid_x/warp_thread_x）。
+    pub block_x: u16,
+    /// ⑥ block_y（=grid_y/warp_thread_y）。
+    pub block_y: u16,
+    /// 该 kernel 是否有 `.CONFIG`。
+    pub has_config: bool,
+}
+
 /// 一个内存区域（用于 ① 内存结构报告）。
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct Region {
     pub name: String,
     /// 起始半字地址（含）。
@@ -2466,12 +2676,16 @@ pub struct ReportInput<'a> {
     pub symbols: &'a HashMap<String, u16>,
     /// 程序总半字数（内存大小）。
     pub total: usize,
+    /// 每个 kernel 的启动列表区内容。
+    pub launch_lists: &'a [LaunchList],
 }
 
 /// 生成完整报告文本（三段）。
 pub fn render_report(input: &ReportInput<'_>) -> String {
     let mut s = String::new();
     s.push_str(&render_memory(input.regions, input.total));
+    s.push('\n');
+    s.push_str(&render_launch_lists(input.launch_lists));
     s.push('\n');
     s.push_str(&render_macros(input.table, input.expansion));
     s.push('\n');
@@ -2612,6 +2826,51 @@ pub fn render_memory(regions: &[Region], total: usize) -> String {
         format!("{total}"),
     ]);
     s.push_str(&render_ascii_table(&header, &all, &['L', 'R', 'R', 'R']));
+    s
+}
+
+/// 启动列表区：每个 kernel 的 6 项配置（ASCII 表格）。
+pub fn render_launch_lists(lists: &[LaunchList]) -> String {
+    let mut s = String::new();
+    s.push_str("=== 启动列表区 ===\n");
+    if lists.is_empty() {
+        s.push_str("(无 kernel 启动列表)\n");
+        return s;
+    }
+    let header = [
+        "kernel",
+        "code_start",
+        "next",
+        "grid_x",
+        "grid_y",
+        "block_x",
+        "block_y",
+        "CONFIG",
+    ];
+    let rows: Vec<Vec<String>> = lists
+        .iter()
+        .map(|l| {
+            vec![
+                l.name.clone(),
+                format!("{:04X}", l.code_start),
+                format!("{:04X}", l.next),
+                format!("{:04X}", l.grid_x),
+                format!("{:04X}", l.grid_y),
+                format!("{:04X}", l.block_x),
+                format!("{:04X}", l.block_y),
+                if l.has_config {
+                    "有".into()
+                } else {
+                    "无".into()
+                },
+            ]
+        })
+        .collect();
+    s.push_str(&render_ascii_table(
+        &header,
+        &rows,
+        &['L', 'R', 'R', 'R', 'R', 'R', 'R', 'L'],
+    ));
     s
 }
 
@@ -2796,6 +3055,7 @@ mod tests_report {
 // - [`error`]：汇编错误类型。
 
 /// 一次汇编的完整产物（供 stdout 报告使用）。
+#[derive(Debug)]
 pub struct Artifact {
     /// 整段连续内存的半字镜像。
     pub words: Vec<u16>,
@@ -2807,6 +3067,8 @@ pub struct Artifact {
     pub table: DefineTable,
     /// 宏展开结果（② 报告用：调用展开点）。
     pub expansion: Expansion,
+    /// 每个 kernel 的启动列表区内容（报告用）。
+    pub launch_lists: Vec<LaunchList>,
 }
 
 /// 完整汇编（含报告数据）。`assemble` 是其薄封装。
@@ -2820,12 +3082,13 @@ pub fn compile(source: &str, base_dir: &Path) -> Result<Artifact> {
 
     let program = parse(expanded)?;
 
-    // 布局：数据 + 指令地址，建立符号表（全局 + 各 kernel 局部静态符号表）
-    let (symbols, kernel_locals, _instr_addrs) = layout(&program)?;
+    // 布局：数据 + 指令地址，建立符号表（全局 + 各 kernel 局部静态符号表）+ 每 kernel 启动列表基址
+    let (symbols, kernel_locals, _instr_addrs, kernel_bases) = layout(&program)?;
 
     // 逐区域构建字镜像 + 记录内存区域（半字寻址）
     let mut words: Vec<u16> = Vec::new();
     let mut regions: Vec<Region> = Vec::new();
+    let mut launch_lists: Vec<LaunchList> = Vec::new();
     let mut addr: usize = 0;
 
     // 全局数据区
@@ -2836,8 +3099,96 @@ pub fn compile(source: &str, base_dir: &Path) -> Result<Artifact> {
     addr = words.len();
     regions.push(Region::new("全局数据区 (.DATA)", start as u32, addr as u32));
 
-    // 逐 kernel
+    // 校验所有带 .CONFIG 的 kernel 配置齐全，构造 next_kernel 解析辅助（名字→kernel 下标）
+    fn kernel_index(program: &Program, name: &str) -> Result<usize> {
+        program
+            .kernels
+            .iter()
+            .position(|kk| kk.name == name)
+            .ok_or_else(|| {
+                AsmError::at(
+                    0,
+                    format!(".CONFIG next_kernel 引用了不存在的 kernel: {name}"),
+                )
+            })
+    }
+    for kernel in program.kernels.iter() {
+        if let Some(cfg) = &kernel.config {
+            if cfg.grid_x == 0 || cfg.grid_y == 0 {
+                return Err(AsmError::at(
+                    cfg.line,
+                    format!(
+                        ".kernel {} 的 .CONFIG 缺少 grid_x/grid_y（或为 0）",
+                        kernel.name
+                    ),
+                ));
+            }
+            if cfg.warp_thread_x == 0 || cfg.warp_thread_y == 0 {
+                return Err(AsmError::at(
+                    cfg.line,
+                    format!(
+                        ".kernel {} 的 .CONFIG 缺少 warp_thread_x/warp_thread_y（或为 0）",
+                        kernel.name
+                    ),
+                ));
+            }
+            if cfg.grid_x % cfg.warp_thread_x != 0 || cfg.grid_y % cfg.warp_thread_y != 0 {
+                eprintln!(
+                    "[assembler] 警告: 行 {}: kernel {} 的 grid 不能被 warp_thread 整除，block 数按整数除法截断",
+                    cfg.line, kernel.name
+                );
+            }
+            if let Some(next) = &cfg.next_kernel {
+                kernel_index(&program, next)?; // 预校验 next_kernel 存在
+            }
+        }
+    }
+
+    // 逐 kernel：启动列表区（固定 6 半字）→ 局部静态区 → 指令区
     for (ki, kernel) in program.kernels.iter().enumerate() {
+        let (_launch_base, code_start) = kernel_bases[ki];
+        // 启动列表区（6 半字）
+        start = addr;
+        let cfg = kernel.config.as_ref();
+        let next = match &cfg.and_then(|c| c.next_kernel.as_ref()) {
+            None => 0, // 不链/未填：0 表示无下一个 kernel
+            Some(name) => {
+                let idx = kernel_index(&program, name)?;
+                kernel_bases[idx].0
+            }
+        };
+        let (grid_x, grid_y, block_x, block_y) = match cfg {
+            Some(c) => (
+                c.grid_x as u16,
+                c.grid_y as u16,
+                c.block_x() as u16,
+                c.block_y() as u16,
+            ),
+            None => (0, 0, 0, 0),
+        };
+        words.push(code_start); // ① 本 kernel 代码起始地址
+        words.push(next); // ② 下一个 kernel 启动列表基址（0=不链/链尾）
+        words.push(grid_x); // ③ grid_x
+        words.push(grid_y); // ④ grid_y
+        words.push(block_x); // ⑤ block_x
+        words.push(block_y); // ⑥ block_y
+        launch_lists.push(LaunchList {
+            name: kernel.name.clone(),
+            code_start,
+            next,
+            grid_x,
+            grid_y,
+            block_x,
+            block_y,
+            has_config: cfg.is_some(),
+        });
+        addr = words.len();
+        regions.push(Region::new(
+            format!("kernel{} 启动列表区:{}", ki, kernel.name),
+            start as u32,
+            addr as u32,
+        ));
+
         // kernel 局部静态区
         start = addr;
         for item in &kernel.data {
@@ -2884,6 +3235,7 @@ pub fn compile(source: &str, base_dir: &Path) -> Result<Artifact> {
         regions,
         table,
         expansion,
+        launch_lists,
     })
 }
 
@@ -2912,6 +3264,109 @@ fn to_u16(v: i64, line: usize) -> Result<u16> {
         return Err(AsmError::at(line, format!("值超出 16bit: {v}")));
     }
     Ok(v as u16)
+}
+
+#[cfg(test)]
+mod tests_compile {
+    use super::*;
+    use std::path::Path;
+
+    const SRC: &str = "\
+.DATA
+mat_A: .half 1 2 3 4
+.kernel mat_add :
+.CONFIG
+grid_x = 32
+grid_y = 16
+warp_thread_x = 8
+warp_thread_y = 4
+next_kernel = mat_scale
+LDI r1 1
+DONE
+.kernel mat_scale :
+.CONFIG
+grid_x = 8
+grid_y = 8
+warp_thread_x = 8
+warp_thread_y = 4
+LDI r2 2
+DONE
+";
+
+    #[test]
+    fn launch_list_per_kernel() {
+        // 每个 kernel 前固定 6 半字启动列表：
+        //   布局 = 全局数据(4 半字 0..3)
+        //         + k0 启动列表(半字 4..9) + k0 指令(半字 10..13)
+        //         + k1 启动列表(半字 14..19) + k1 指令(半字 20..23)
+        //   共 24 半字。
+        let a = compile(SRC, Path::new(".")).unwrap();
+        assert_eq!(a.words.len(), 24, "共 24 半字");
+        // k0(mat_add) 启动列表 @4：代码起始=10，next = k1启动列表基址=14
+        let b0 = 4usize;
+        assert_eq!(a.words[b0], 10, "k0 代码起始地址");
+        assert_eq!(a.words[b0 + 1], 14, "k0 next = k1 启动列表基址");
+        assert_eq!(a.words[b0 + 2], 32, "k0 grid_x");
+        assert_eq!(a.words[b0 + 3], 16, "k0 grid_y");
+        assert_eq!(a.words[b0 + 4], 4, "k0 block_x = 32/8");
+        assert_eq!(a.words[b0 + 5], 4, "k0 block_y = 16/4");
+        // k1(mat_scale) 启动列表 @14：代码起始=20，next=0（链尾）
+        let b1 = 14usize;
+        assert_eq!(a.words[b1], 20, "k1 代码起始地址");
+        assert_eq!(a.words[b1 + 1], 0, "k1 next = 链尾");
+        assert_eq!(a.words[b1 + 2], 8, "k1 grid_x");
+        assert_eq!(a.words[b1 + 3], 8, "k1 grid_y");
+        assert_eq!(a.words[b1 + 4], 1, "k1 block_x = 8/8");
+        assert_eq!(a.words[b1 + 5], 2, "k1 block_y = 8/4");
+        // 每个 kernel 都有启动列表区区域记录
+        let names: Vec<&str> = a.regions.iter().map(|r| r.name.as_str()).collect();
+        assert!(names.contains(&"kernel0 启动列表区:mat_add"), "{names:?}");
+        assert!(names.contains(&"kernel1 启动列表区:mat_scale"), "{names:?}");
+    }
+
+    #[test]
+    fn unconfigured_kernel_still_gets_list() {
+        // 无 .CONFIG 的 kernel 也固定占 6 半字启动列表：
+        //   全局 x 1 半字(0)；k 启动列表(1..6)；k 指令 DONE(7..8)；共 9 半字。
+        let src = ".DATA\nx: .half 1\n.kernel k :\nDONE\n";
+        let a = compile(src, Path::new(".")).unwrap();
+        assert_eq!(a.words.len(), 9, "共 9 半字");
+        let b = 1usize;
+        assert_eq!(a.words[b], 7, "代码起始地址");
+        assert_eq!(a.words[b + 1], 0, "next = 链尾");
+        assert_eq!(a.words[b + 2], 0, "grid_x 未配置");
+        assert_eq!(a.words[b + 3], 0, "grid_y 未配置");
+        assert_eq!(a.words[b + 4], 0, "block_x 未配置");
+        assert_eq!(a.words[b + 5], 0, "block_y 未配置");
+        assert!(a.regions.iter().any(|r| r.name == "kernel0 启动列表区:k"));
+    }
+
+    #[test]
+    fn missing_warp_thread_errors() {
+        let src = ".kernel k :\n.CONFIG\ngrid_x = 8\ngrid_y = 8\nDONE\n";
+        let err = compile(src, Path::new(".")).unwrap_err();
+        assert!(err.msg.contains("warp_thread"), "got: {}", err.msg);
+    }
+
+    #[test]
+    fn next_kernel_resolves_by_name() {
+        // `does_not_exist` 若连标识符都不是，会先被未定义校验拦下；
+        // 这里用已是全局标签但非 kernel 的名字，确保走到 kernel 解析那步。
+        let src = "\
+.DATA
+x: .half 0
+.kernel a :
+.CONFIG
+grid_x = 8
+grid_y = 8
+warp_thread_x = 2
+warp_thread_y = 2
+next_kernel = x
+DONE
+";
+        let err = compile(src, Path::new(".")).unwrap_err();
+        assert!(err.msg.contains("不存在的 kernel"), "got: {}", err.msg);
+    }
 }
 // ==================== 入口: main ====================
 // 命令行入口：`assembler <输入.asm> <输出.hex>`。
@@ -2972,6 +3427,7 @@ fn main() -> ExitCode {
         expansion: &artifact.expansion,
         symbols: &artifact.symbols,
         total: artifact.words.len(),
+        launch_lists: &artifact.launch_lists,
     });
     print!("{rep}");
 
