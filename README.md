@@ -1,8 +1,20 @@
-# GPU 模拟器
+# GPU 模拟器 · GPU Simulator
 
-用 **Rust（纯标准库、零依赖）** 以「代码模拟电路行为」的方式搭建 GPU 基础线程核心，并组装成一个 **Warp**（4 核 + BRU + PC + 内存）运行观察。指令 24bit，权威依据见 [`docs/指令集表.md`](docs/指令集表.md)（原 `refs/GPU指令集.xlsx` 已移除）。
+用 **Rust（纯标准库、零第三方依赖）** 实现的 GPU **行为级（behavioral）模拟器**：以「软件模拟电路行为」的方式，自底而上搭建 SIMT GPU 微架构，逐周期运行、观察与验证。指令 24bit，权威依据见 [`docs/指令集表.md`](docs/指令集表.md)。
 
-已实现：寄存器组、整数 ALU、FP16 FPU、线程核心、BRU、内存、顶层装配与命令行模拟器。
+## 目标与定位
+
+- **行为级建模**：寄存器组、整数 ALU、FP16 浮点单元、指令译码线程核、分支恢复单元（BRU）、程序计数器（PC）、warp 控制单元（WCU）与全局内存控制器，均以「组合逻辑 + 时钟上升沿提交」建模，可精确对齐到单周期。
+- **完整指令体系**：自定义 **24-bit 指令集**，覆盖寄存器/立即数/选择、整数、FP16 浮点、流控（BRA/BRAF/BRAP/REA/CALL/RET）、访存（STR/LDR/PUSH/POP）与系统（SYNC/HLT/DONE 等）指令。
+- **整机仿真**：GPU 顶层 = **全局块调度器** + 4 个 warp 槽位（每 warp 含 4 核 + BRU + PC + WCU）+ 全局内存仲裁 + 跨 warp 同步栅栏（SYNC）。
+- **可观性**：命令行可逐周期打印调度器、每个 warp、每个线程核的内部状态，适合教学、架构探索与指令集/汇编器交叉验证。
+
+## 特性一览
+
+- 4-thread（2×2）SIMT warp：锁步取指、栈式分支收敛、独立调用栈。
+- FP16（IEEE 754 half）浮点：HADD/HSUB/HMUL/HRECIP/HFMA/HMAX/HMIN/HCVT。
+- 全局块调度：block 按行发派到多 warp 槽位；kernel 链表（`cfg1`）链式推进。
+- 多种运行模式：内置示例（`demo`）、连续运行（`run`）、交互单步（`step`，含 `s/m/q`）、GPU 设备内览（`gpu`）。
 
 ## 快速上手
 
@@ -33,7 +45,7 @@ GPU/
 ├── tools/dump_xlsx.py         # 重读指令集脚本（源 .xlsx 已移除，待清理）
 ├── assembler/                 # 汇编编译器（另一会话）
 ├── docs/                      # 规格 / 清单 / 待办
-└── src/  lib.rs main.rs regfile.rs alu.rs fpu.rs thread_core.rs bru.rs memory.rs system.rs
+└── src/  lib.rs main.rs regfile.rs alu.rs fpu.rs thread_core.rs bru.rs memory.rs system.rs gpu.rs
 ```
 
 ## 组件与状态
@@ -43,14 +55,14 @@ GPU/
 | 寄存器组 | `docs/core/regfile_spec.md` | `src/regfile.rs` | 已实现 |
 | 整数 ALU | `docs/core/alu_spec.md` | `src/alu.rs` | 已实现 |
 | FP16 FPU | `docs/core/fpu_spec.md` | `src/fpu.rs` | 已实现 |
-| 线程核心 | `docs/core/thread_core_spec.md` | `src/thread_core.rs` | 已实现；访存/原子/SYNC 待展开 |
+| 线程核心 | `docs/core/thread_core_spec.md` | `src/thread_core.rs` | 已实现；访存/原子待展开（SYNC 见 GPU 顶层） |
 | BRU | `docs/warp/bru_spec.md` | `src/bru.rs` | 已实现；收敛栈细节待完善 |
-| 内存 | `docs/memory/memory_spec.md` | `src/memory.rs` | 已实现；协议待展开 |
+| 内存 | `docs/memory/memory_spec.md` | `src/memory.rs` | 已实现（聚合+单背板；H3 多端口模型已定稿待物理化） |
 | PC / Warp | `docs/warp/pc_spec.md` / `docs/warp/warp_spec.md` | — | 已确认 |
-| WCU（warp 控制单元） | `docs/warp/wcu_spec.md` | — | 工作/待机状态机；`task_addr`=调度器 kernel 地址；4 坐标输出作 MOV type 0011–0110 数据源；PC 跳转 mux 已定 |
-| Warp 内存接口 | `docs/warp/warp_mem_if_spec.md` | — | 设计中；同地址 STR 优先级 0>1>2>3 已定 |
-| 全局内存控制器 | `docs/memory/global_mem_controller_spec.md` | — | 设计中（分支 design/memory-decouple） |
-| 全局调度器 | `docs/scheduler_spec.md` | — | 设计中；4 任务包端口 + 3 读口 + `cfg_base_addr` 已定；block 配置列表格式已定（汇编器产出） |
+| WCU（warp 控制单元） | `docs/warp/wcu_spec.md` | `src/gpu.rs`（Wcu） | **已实现**：工作/待机状态机，`task` 脉冲→Work+`mem_en`+坐标寄存器，`init` 复位 BRU/核心 |
+| Warp 内存接口 | `docs/warp/warp_mem_if_spec.md` | `src/gpu.rs` | 已实现（warp 内同址写仲裁 0>1>2>3；读广播） |
+| 全局内存控制器 | `docs/memory/global_mem_controller_spec.md` | `src/gpu.rs` | **已实现**：先读后写、同址写按 warp 优先级、读按端口路由/同址广播（G10/G11） |
+| 全局调度器 | `docs/scheduler_spec.md` | `src/gpu.rs`（Scheduler） | **已实现**：3 读口→6 寄存器，block 按行派发到 4 槽位，kernel 链式推进 |
 | GPU 顶层 | `docs/gpu_spec.md` | `src/gpu.rs`（Gpu/Wcu/Warp/Scheduler） | **已实现**：调度器 + 4 warp 槽位 + 全局内存仲裁 + SYNC 栅栏；`start` 上升沿 / `done` 寄存器 |
 | SYNC（跨 warp 同步栅栏） | `docs/warp/sync_spec.md` | `src/gpu.rs` | 已实现（逻辑行为） |
 
