@@ -1,6 +1,6 @@
 # GPU 模拟器
 
-用 **Rust（纯标准库、零依赖）** 以「代码模拟电路行为」的方式搭建 GPU 基础线程核心，并组装成一个 **Warp**（4 核 + BRU + PC + 内存）运行观察。指令 24bit，权威依据 `refs/GPU指令集.xlsx`（逐条确认见 [`docs/指令集表.md`](docs/指令集表.md)）。
+用 **Rust（纯标准库、零依赖）** 以「代码模拟电路行为」的方式搭建 GPU 基础线程核心，并组装成一个 **Warp**（4 核 + BRU + PC + 内存）运行观察。指令 24bit，权威依据见 [`docs/指令集表.md`](docs/指令集表.md)（原 `refs/GPU指令集.xlsx` 已移除）。
 
 已实现：寄存器组、整数 ALU、FP16 FPU、线程核心、BRU、内存、顶层装配与命令行模拟器。
 
@@ -27,8 +27,8 @@ cargo run --bin gpu -- step <程序文件> [周期数]    # 交互单步
 ```
 GPU/
 ├── Cargo.toml / README.md
-├── refs/GPU指令集.xlsx        # 指令集唯一事实来源
-├── tools/dump_xlsx.py         # 重读指令集（生成物已 gitignore）
+├── docs/指令集表.md            # 指令集权威（24bit 编码，逐条确认）
+├── tools/dump_xlsx.py         # 重读指令集脚本（源 .xlsx 已移除，待清理）
 ├── assembler/                 # 汇编编译器（另一会话）
 ├── docs/                      # 规格 / 清单 / 待办
 └── src/  lib.rs main.rs regfile.rs alu.rs fpu.rs thread_core.rs bru.rs memory.rs system.rs

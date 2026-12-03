@@ -2,7 +2,7 @@
 
 > **本文件只提供稳定的"框架 + 指针"。**
 > 一切**具体设计**始终以对应文档为准（实时更新），本文件**不写死任何设计结论**，以免过期误导。
-> 接手步骤：① 读本文件 ② 按 §2 各文档文件逐一读 ③ 需最新指令集时用 `tools/dump_xlsx.py` 重读 `refs/GPU指令集.xlsx`。
+> 接手步骤：① 读本文件 ② 按 §2 各文档文件逐一读 ③ 指令集权威见 `docs/指令集表.md`（原 `refs/GPU指令集.xlsx` 已随 `f2a150a` 移除，不再保留）。
 
 - 工作区：`D:\Codes\GPU`
 - 项目：GPU 模拟器 —— 用 Rust 代码模拟 GPU 硬件行为并提供对应接口
@@ -42,8 +42,8 @@
 
 ## 3. 工程文件
 - 源码：`src/lib.rs` `src/regfile.rs` `src/alu.rs` `src/fpu.rs` `src/thread_core.rs` `src/bru.rs` `src/memory.rs` `src/system.rs`（核心模块已实现；已按用户要求移除单元测试，本地 `cargo build` 通过；编译执行仍以用户口令为准则）。
-- 指令集：`refs/GPU指令集.xlsx`（用户会频繁更新）。
-- 重读脚本：`tools/dump_xlsx.py`（**保留**，用于随时重读指令集）。
+- 指令集：`docs/指令集表.md`（24bit 编码，已逐条确认的权威表；原 `refs/GPU指令集.xlsx` 已于 2026-12-02 有意移除）。
+- 重读脚本：`tools/dump_xlsx.py`（因源 `.xlsx` 缺失已失效，待清理）。
 - 工程：`Cargo.toml`、`README.md`。
 - 远程：`git remote` 指向 `ssh://git@ssh.github.com:443/FISHduoduo123/GPU-Simulator.git`（端口 443；`git push` 需 danger-full-access 权限，否则 msys sh 报 signal pipe 错）。
 
@@ -105,3 +105,4 @@
 - 2026-12-02（追加）：**调度器 6 寄存器读配置项（§3.1）**——把 `addr/addr+2/addr+4` 送 3 读地址口、32bit 按「高16 在前、低16 在后」拆入 6 寄存器（代码起始/下个 kernel 列表/block_x/block_y/grid_x/grid_y）。**block 行列迭代（§3.2）**——`cnt_x`/`cnt_y` 初值 0、换行 `cnt_x > block_x`、完成 `cnt_y > block_y`、完成后看 `cfg1`（=0 置 `done=1`；≠0 读新配置列表继续）。**GPU 全流程（gpu_spec §3.1）**——idle 轮询 `start`、`start=1` 组合读配置→下沿存寄存器进工作；每周期查槽位待机→组合设端口→下沿锁存+更新计数器；**阶段 C = WCU 启动 + BRU 全使能（同一阶段）**——**WCU 启动（wcu_spec §3.4）** 本周期组合设 mux/PC 并置 `init=1`、下沿 PC 生效；**BRU 新增输入 `br_init`**（接 WCU `init`，`1` 时下周期 `bru_en` 全 1）。均未写代码、未提交。
 - 2026-12-02（追加）：**warp 内存控制接口新增使能输入 `enable`**（`docs/warp/warp_mem_if_spec.md` §2.2，接 WCU 输出 `mem_en`）：`0` 关闭接口（不发起访存/取指/仲裁）、`1` 开启。**WCU 新增输出 `mem_en`**（§3.5）：收到全部核心停机→下周期置 0 关闭；收到新 block→下周期置 1 打开。未写代码、未提交。
 - 2026-12-02（追加）：**内存端口数匹配**（global_mem_controller_spec §2）= **16 读写 + 7 读**（4 warp×「4 读写+1 读」＋调度器 3 读）；**warp 内只对「同拍同地址普通写」仲裁**（优先级高的读写端口有请求、其余丢弃），读不仲裁（warp_mem_if_spec §3.1）；**warp 间仲裁（global_mem_controller_spec §3.2）**——同地址普通写按 warp 优先级 0>1>2>3 只取一个 warp 写请求、同地址读按广播给相关 warp 对应端口。读写同拍共存与原子同地址仲裁待细说。未写代码、未提交。
+- 2026-12-02（追加）：**GPU done 时机更正**（scheduler_spec §3.2 / gpu_spec §3.2）——调度器 `cnt_y > block_y`（全部 block 派发完）后**不能立即 done**，须**等所有 warp 槽位都执行完（进待机）**，再结合 `cfg1==0` 才置 `done=1`。未写代码、未提交。

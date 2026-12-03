@@ -1,7 +1,7 @@
 # 编码就绪清单（Coding Roadmap）—— GPU 模拟器
 
 > 本文件是「准备写代码」的导航与检查表：只描述**模块划分、状态、顺序、测试点、待确认项**，不复述设计结论。
-> 一切端口/编码/语义以对应规格文档为准；指令集以 `refs/GPU指令集.xlsx` 为唯一事实来源。
+> 一切端口/编码/语义以对应规格文档为准；指令集以 `docs/指令集表.md`（24bit 逐条确认版）为准。
 > 硬性规则：未得到用户明确说「写代码」前，不输出实现代码；说「编译」只给命令。
 
 - 工作区：`D:\Codes\GPU`
@@ -34,7 +34,7 @@
 - **复位**：异步复位，所有状态初值 0。
 - **译码字段**：`op=I[23:20]`，`f_k = bits[20-4k : 17-4k]`，`k=1..5`（`f1=I[19:16]`…`f5=I[3:0]`），对应 xlsx 列 C..H。
 - **无第三方依赖**：纯 Rust `std`。
-- **指令事实来源**：`refs/GPU指令集.xlsx`；重读用 `tools/dump_xlsx.py`（bundled python：`C:\Users\FISHduoduo\.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\python\python.exe`）。
+- **指令事实来源**：`docs/指令集表.md`（24bit 逐条确认版）；原 `refs/GPU指令集.xlsx` 已移除，`tools/dump_xlsx.py` 失效待清理。
 
 ## 3. 线程核心实现状态（对照 `docs/core/thread_core_spec.md` §3.3）
 

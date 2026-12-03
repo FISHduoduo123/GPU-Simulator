@@ -4,7 +4,7 @@
 - 模块：线程核心（4 个组成一个 warp）
 - 状态：主要指令已实现（`src/thread_core.rs`）；访存/原子协议待展开；SYNC 仅译码不阻塞
 - 更新日期：2026-12-01（合并 core_components）
-- 依据：`refs/GPU指令集.xlsx`、`docs/core/{regfile,alu,fpu}_spec.md`、`docs/warp/bru_spec.md`、`docs/memory/memory_spec.md`
+- 依据：`docs/指令集表.md`、`docs/core/{regfile,alu,fpu}_spec.md`、`docs/warp/bru_spec.md`、`docs/memory/memory_spec.md`
 - 关联：`docs/warp/warp_spec.md`（线程核心两个 md 已于 2026-12-01 合并为本文件）
 
 ## 1. 概述

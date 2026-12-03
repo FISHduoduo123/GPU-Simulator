@@ -4,7 +4,7 @@
 - 模块：线程核心内部 / 整数 ALU
 - 状态：已实现（`src/alu.rs`）
 - 更新日期：2026-11-26
-- 依据：`refs/GPU指令集.xlsx` 中 `op=0100` 段（func 4bit）
+- 依据：`docs/指令集表.md` 中 `op=0100` 段（func 4bit）
 - 关联：`docs/core/regfile_spec.md`、`docs/core/thread_core_spec.md`
 
 ## 1. 概述

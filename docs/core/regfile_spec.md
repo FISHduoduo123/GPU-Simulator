@@ -4,7 +4,7 @@
 - 模块：线程核心内部 / 寄存器组
 - 状态：已实现（`src/regfile.rs`）
 - 更新日期：2026-11-26
-- 依据：`refs/GPU指令集.xlsx`（r0–r15 分区约定）
+- 依据：`docs/指令集表.md`（r0–r15 分区约定）
 - 关联：`docs/core/thread_core_spec.md`
 
 ## 1. 概述
