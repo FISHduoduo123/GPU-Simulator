@@ -476,7 +476,8 @@ impl Gpu {
             let hit_sync = active && (((instrs[k] >> 20) & 0xF) as u8) == op::SYNC;
 
             if hit_sync {
-                // 进入等待：本拍已执行 SYNC（空操作），此后冻结；PC 停在 SYNC 下一条
+                // 进入等待：本拍已执行 SYNC（空操作），PC 前进到下一条并冻结（其余 warp 到齐后从这里继续）
+                w.pc = w.pc.wrapping_add(2);
                 w.freeze = true;
                 w.sync_req = true;
                 w.en = [false; NCORE];

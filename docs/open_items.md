@@ -38,9 +38,9 @@
 | D1 | **warp 级内存控制接口** | **同拍同地址 STR 仲裁已实现 2026-12-01**（`src/system.rs handle_mem`）；同址读写读旧值、读返回按端口地址路由/同址广播已定（G10）；与全局内存控制器的完整端口/每拍请求数/原子同拍仲裁（→G12/H3）**待细说** | `docs/warp/warp_mem_if_spec.md`；`docs/memory/global_mem_controller_spec.md` |
 | D2 | 内存上移 GPU 全局级（分支 design/memory-decouple） | 方向已确认；**`src/gpu.rs`（2026-12-03）已由 GPU 顶层全局持 Memory、各 warp 经全局仲裁访问，主目标已达成**；剩旧 `system.rs` 统一 Memory 未拆、以及是否按 H4 做物理多端口改造 | `docs/memory/global_mem_controller_spec.md`；`src/gpu.rs` |
 | D3 | 停机（HLT/DONE）后 PC 行为 | ✅ 已定并实现：收尾拍 PC 保持、不再取指 | `src/system.rs` flush |
-| D4 | SYNC 语义 | ✅ **已定（2026-12-03，逻辑行为不落电路）**：warp 内执行到 SYNC → 锁 PC、关所有核使能、发 `sync_req`；所有 warp 都到 → `sync_release` 解锁所有 warp 的 PC 与使能。见 `docs/warp/sync_spec.md`；待写模拟代码 |
-| D5 | WCU 任务地址来源 / 坐标端口用途 | **规格全定（G5/G7/G9 已补）待落码**：`task` 上升沿脉冲、`task_addr` 读全局调度器 kernel 地址原样给 PC、坐标准入并上升沿锁存到 4 坐标寄存器作 MOV type 0011–0110 数据源、`init` 1 拍脉冲发 `br_init`/`core_init`；无源码模块 | `docs/warp/wcu_spec.md` §2/§3 |
-| D6 | **全局调度器**：block 列表格式、输出端口、槽位释放 | **大方向已定**：block→4 槽位/FIFO/1 block=1 warp=4 核、§4 启动列表区格式已定案、§2.2 输出端口已定（task 脉冲 G7/坐标映射 G5）；槽位释放=全核待机(WCU state=1)即可再派（G13）；剩读下一 kernel 时 6 寄存器/计数器复位节拍；无源码模块 | `docs/scheduler_spec.md` |
+| D4 | SYNC 语义 | ✅ **已定并实现（2026-12-03）**：warp 内执行到 SYNC → 前进 PC、锁 PC、关所有核使能、发 `sync_req`；所有工作 warp 都到 → `sync_release` 解锁所有 warp 的 PC 与使能。见 `docs/warp/sync_spec.md`；`src/gpu.rs` 栅栏 |
+| D5 | WCU 任务地址来源 / 坐标端口用途 | ✅ **已实现 2026-12-03（`src/gpu.rs` Wcu）**：`task` 上升沿→Work+`mem_en`+锁存 4 坐标寄存器（`set_coords` 写 4 核 ctx，作 MOV type 0011–0110 数据源）、`task_addr` 经 `w.pc=task_addr` 给 PC、`init` 1 拍脉冲触发 `bru.reset()+core.reset()` | `docs/warp/wcu_spec.md` §2/§3；`src/gpu.rs` |
+| D6 | **全局调度器**：block 列表格式、输出端口、槽位释放 | ✅ **已实现 2026-12-03（`src/gpu.rs` Scheduler）**：`load_cfg`（3 读口→6 寄存器）、`dispatch/commit_dispatch`（按行 0 基坐标派发、光标推进）、槽位释放=WCU Standby；链式 `sched.start(next)` 复位配置与光标 | `docs/scheduler_spec.md`；`src/gpu.rs` |
 | D7 | warp 外部输入端口 `block_x/block_y/grid_x/grid_y`(16bit) + MOV type 0011–0110 改接 | ✅ 已落码 2026-11-28（`GpuSystem::set_warp_inputs`） | `docs/warp/warp_spec.md` §2 |
 | D8 | MOV type 0010（warp_id）来源 | ✅ 已落码：warp 级端口 `warp_id`(16) 2D 编号默认 0 | `docs/warp/warp_spec.md` §2 |
 
@@ -79,7 +79,7 @@
 | G6 | block 线程数 | ✅ **已定 2026-12-03**：block 的线程数 (x,y) 与 warp 内线程数 (x,y) **完全匹配**（即 1 block = 1 warp = 4 线程，2×2 固定）；编译器用它计算 block_x/block_y 数量 |
 | G7 | task 握手 | ✅ **已定 2026-12-03**：`task` **上升沿触发、1 拍脉冲**——调度器本拍置 1 派发、**下个周期置 0**；WCU 待机收到 `task` 上升沿进入工作（与 `start` 一致）；旧 task 不会被工作态再触发 |
 | G8 | 取指流水 / mem_en / br_init 边界 | ✅ **读/写/取指均当前时钟周期完成**（2026-12-02 定，组合）→ mem_en 打开当拍即可读/写、同周期取指并用；**仅剩相邻 block 切换拍在途读写是否丢弃**待细说 |
-| G9 | **任务状态初始化** | ✅ **已定 2026-12-03**：WCU 收调度器 `task` 当拍组合发 `init=1`、下拍收回 0（1 拍脉冲）；同时给 BRU(`br_init`)与 4 核(`core_init`)——**下一周期上升沿** BRU 清空收敛栈+调用栈+状态并 `bru_en=1111`，核心清空内部状态（寄存器组/掩码/系统状态/栈计数器/标志）；待落码 |
+| G9 | **任务状态初始化** | ✅ **已定 2026-12-03**：WCU 收调度器 `task` 当拍组合发 `init=1`、下拍收回 0（1 拍脉冲）；同时给 BRU(`br_init`)与 4 核(`core_init`)——**下一周期上升沿** BRU 清空收敛栈+调用栈+状态并 `bru_en=1111`，核心清空内部状态（寄存器组/掩码/系统状态/栈计数器/标志） | ✅ **已实现 2026-12-03（`src/gpu.rs` init 路径）** |
 | G10 | 读广播路由 / 同址读写 | ✅ **已定 2026-12-03**：读/写当前周期完成；同拍同址读写读**旧值**；读返回按**端口粒度地址路由**——每端口按自己读地址取回数据，地址相同的端口共享同一数据（广播） |
 | G11 | 调度器 3 读口仲裁 | ✅ **已定 2026-12-03**：调度器读口与 warp 读口、warp 间读**同一读策略**——按端口读地址路由，地址相同可广播；调度器只读不写，不参与写仲裁 |
 | G12 | 原子跨 warp | ✅ **本期不实现（2026-12-03）**：ATADD/ATSWAP/ATCAS 原子指令**先不考虑实现/不纳入本期范围**；全局内存控制器不处理原子仲裁，编译器本期也不应生成原子指令 |
@@ -101,6 +101,8 @@
 ## 建议确认顺序（仅建议，由用户定）
 
 **已完成落码（2026-12-01）：** B8（`bru.rs` 末块全使能）、C1 栈机制（每核计数器；**PUSH/POP 已改为普通写/读，专用栈端口已移除**）、D1 同址 STR 仲裁（`system.rs`）。
+
+**已完成落码（2026-12-03）：** GPU 顶层设备 `src/gpu.rs`（Wcu/Scheduler/Warp/Gpu）—— D4 SYNC、D5 WCU 坐标+init、D6 调度器链条、G1 start/done、G9+H2 任务复位全部实现；CLI 新增 `gpu gpu` 显示设备内部状态。
 
 **待用户细说（决定后再写）：**
 1. **H3 每端口信号组成 —— 已确认定稿（memory_spec §2.5）**；D2/H4 物理多端口改造（可选后续）
@@ -140,3 +142,4 @@
 - 2026-12-03：**D4/H7 新增 SYNC 规格**（`docs/warp/sync_spec.md`）——SYNC 为 warp 间栅栏：warp 内锁 PC+关使能+发 `sync_req`，所有 warp 到齐则 `sync_release` 解锁；**按用户要求只描述逻辑行为（代码模拟）不落具体电路**。
 - 2026-12-03：**G7 已定**——`task` 为上升沿触发、1 拍脉冲（调度器置 1 后下周期置 0）；WCU 待机收到上升沿进入工作，工作态不理会旧 task。
 - 2026-12-03：**G2 计数语义已定**——`block_x/block_y` 为 0 基最大坐标（维数=+1，`0,0`=1 个 block），处理机制不变；仅剩 `cfg_addr` 对齐/奇址行为（编译器保证对齐即无碍）。
+- 2026-12-03（收口）：**GPU 顶层设备落码** `src/gpu.rs`（`Wcu`/`Scheduler`/`Warp`/`Gpu`）—— D1 warp 内存仲裁、D3 停机、D4 SYNC、D5 WCU 坐标/init、D6 调度器链条、G1 start/done、G9+H2 任务复位全部实现；CLI 新增 `gpu gpu` 子命令逐周期打印调度器/WCU/BRU/每核内部状态；D2/H4 物理多端口内存为可选后续。

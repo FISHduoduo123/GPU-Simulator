@@ -11,6 +11,7 @@ cargo build                                        # 编译
 cargo run --bin gpu -- demo                        # 内置示例（PC=0）
 cargo run --bin gpu -- run <程序文件> [最大周期]    # 连续跑
 cargo run --bin gpu -- step <程序文件> [周期数]    # 交互单步
+cargo run --bin gpu -- gpu <最大周期>                # GPU 设备：2-kernel 链表，打印调度器/每 warp/每核内部状态
 ```
 
 ## 命令行
@@ -18,6 +19,7 @@ cargo run --bin gpu -- step <程序文件> [周期数]    # 交互单步
 - 启动时**交互式设置 PC**（`0x…`=十六进制，否则十进制，空=0，越界 0..65535 拒绝）。
 - `step` 每周期提示：`s`/空行=下一周期，`m`=以 .hex 格式打印当前内存，`q`/EOF=退出；停机自动结束。
 - 每周期打印：`pc/instr/en/jump`、BRU（state/收敛栈/调用栈）、每核 `En/stt/flags/mask/r0..r15`。
+- `gpu`（设备模式）逐周期打印 **GPU 内部状态**：调度器（6 寄存器/光标）、每 warp（WCU 状态/`task_addr`/坐标/`mem_en`/PC/使能/freeze/sync）、BRU（收敛栈/调用栈）、每核（状态/掩码/标志/栈计数器/r0..r15）。
 - 程序文件（首行含 `:` 判定为 .hex）：
   - **.hex 内存镜像** `ADDR: w0 w1 …`（半字地址）：载入统一内存，指令按大端 2 半字打包取指。
   - **汇编/24bit 十六进制**：每行一条指令，`#` 注释。

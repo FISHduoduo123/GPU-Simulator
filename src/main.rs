@@ -14,7 +14,7 @@ use std::io::{self, Write};
 use std::process::ExitCode;
 
 use gpu_core::op;
-use gpu_core::{Memory, enc, enc_ldi, GpuSystem};
+use gpu_core::{Gpu, GpuOut, Memory, enc, enc_ldi, GpuSystem};
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -23,6 +23,7 @@ fn main() -> ExitCode {
         Some("demo") => run_asm(&demo_program(), None, 256, 0),
         Some("run") => run_file(&args[1..], false),
         Some("step") => run_file(&args[1..], true),
+        Some("gpu") => run_gpu(&args[1..]),
         Some(other) => {
             eprintln!("未知命令：{other}（试试 `gpu --help`）");
             ExitCode::FAILURE
@@ -154,6 +155,146 @@ fn run_hex(pairs: &[(u16, u16)], step_each: Option<u64>, maxcycles: u64, start_p
         start_pc
     );
     drive(&mut s, start_pc, step_each, maxcycles, step_each.is_some())
+}
+
+/// 运行 GPU 顶层设备：加载 2 段 kernel（演示任务链表），逐周期推进并打印内部状态。
+fn run_gpu(args: &[String]) -> ExitCode {
+    let maxcycles = args.first().and_then(|s| s.parse::<u64>().ok()).unwrap_or(128);
+    let mut g = Gpu::new(4096, 0x0000);
+
+    // —— block 配置链表（6 半字/项：code, next, block_x, block_y, grid_x, grid_y）——
+    // 列表①@0x0000：kernel A 起点 0x0020，完成后续链到 0x0008；block_x=1,block_y=1 → 2×2=4 个 block → 4 warp 各分一个
+    // 列表②@0x0008：kernel B 起点 0x0030，1 个 block（0,0），链表尾（next=0）
+    let lists: [[u16; 6]; 2] = [
+        [0x0020, 0x0008, 1, 1, 2, 2],
+        [0x0030, 0x0000, 0, 0, 1, 1],
+    ];
+    for (i, &[code, next, bx, by, gx, gy]) in lists.iter().enumerate() {
+        let base = (i * 6) as u16;
+        g.store_unit(base, code);
+        g.store_unit(base.wrapping_add(1), next);
+        g.store_unit(base.wrapping_add(2), bx);
+        g.store_unit(base.wrapping_add(3), by);
+        g.store_unit(base.wrapping_add(4), gx);
+        g.store_unit(base.wrapping_add(5), gy);
+    }
+    // —— kernel A @0x0020：LDI r1,8 / LDI r2,0x1111 / PUSH r2 / POP r3 / DONE ——
+    let prog_a: [u32; 5] = [
+        enc_ldi(1, 8),
+        enc_ldi(2, 0x1111),
+        enc(op::MEM, &[0, 2, 0, 0, 0x2]), // PUSH r2
+        enc(op::MEM, &[3, 0, 0, 0, 0x3]), // POP r3
+        enc(op::DONE, &[0, 0, 0, 0, 0]),
+    ];
+    // —— kernel B @0x0030：LDI r4,5 / HLT ——
+    let prog_b: [u32; 2] = [
+        enc_ldi(4, 5),
+        enc(op::HLT, &[0, 0, 0, 0, 0]),
+    ];
+    let mut a = 0x0020u16;
+    for i in prog_a {
+        g.load_instr(a, i);
+        a = a.wrapping_add(2);
+    }
+    let mut a = 0x0030u16;
+    for i in prog_b {
+        g.load_instr(a, i);
+        a = a.wrapping_add(2);
+    }
+
+    println!("== GPU 设备：2 kernel 链表，cfg_base=0x0000，最大 {} 周期 ==", maxcycles);
+    let mut out = g.step(true); // 第 1 拍：start 上升沿
+    print_gpu(&g, &out);
+    loop {
+        if out.done {
+            println!("[done] 已在周期 {} 完成", out.cycle);
+            break;
+        }
+        if out.cycle >= maxcycles {
+            println!("[达到最大周期 {}]", maxcycles);
+            break;
+        }
+        out = g.step(false);
+        print_gpu(&g, &out);
+    }
+    ExitCode::SUCCESS
+}
+
+/// 打印 GPU 顶层内部状态：调度器（6 寄存器/光标）+ 每 warp（WCU/PC/BRU/每核）。
+fn print_gpu(g: &Gpu, o: &GpuOut) {
+    println!("===== cycle {}  running={}  done={} =====", o.cycle, o.running, o.done);
+    let sd = &g.sched;
+    println!(
+        "[调度器] cfg=[code {:04X} next {:04X} block {}x{} grid {}x{}] 光标=({},{}) 载入={} 派完={}",
+        sd.cfg[0],
+        sd.cfg[1],
+        sd.cfg[2],
+        sd.cfg[3],
+        sd.cfg[4],
+        sd.cfg[5],
+        sd.nxt_x,
+        sd.nxt_y,
+        sd.cfg_loaded,
+        sd.all_dispatched
+    );
+    for k in 0..4 {
+        let w = &g.warps[k];
+        let en: String = w
+            .en
+            .iter()
+            .map(|&e| if e { "ON" } else { "--" })
+            .collect::<Vec<_>>()
+            .join(" ");
+        println!(
+            "[warp {}] wcu={:?} task_addr={:04X} coord=({},{})({},{}) mem_en={} pc={:04X} en=[{}] freeze={} sync={}",
+            k,
+            w.wcu.state,
+            w.wcu.task_addr,
+            w.wcu.block_x,
+            w.wcu.block_y,
+            w.wcu.grid_x,
+            w.wcu.grid_y,
+            w.wcu.mem_en,
+            w.pc,
+            en,
+            w.freeze,
+            w.sync_req
+        );
+        let b = &w.bru;
+        let conv: String = b
+            .conv_stack
+            .iter()
+            .map(|e| format!("p{} m{:X}@{:04X}", e.path, e.mask4, e.ret_addr))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let call: String = b.call_stack.iter().map(|a| format!("{:04X}", a)).collect::<Vec<_>>().join(" ");
+        println!(
+            "       BRU state={}({}) en=[{}] conv=[{}] call=[{}]",
+            bru_state_name(b.state),
+            b.state,
+            (0..4)
+                .map(|i| if b.en[i] { "ON" } else { "--" })
+                .collect::<Vec<_>>()
+                .join(" "),
+            if conv.is_empty() { "-".to_string() } else { conv },
+            if call.is_empty() { "-".to_string() } else { call }
+        );
+        for c in 0..4 {
+            let p = &w.cores[c];
+            let regs = p.rf.snapshot();
+            println!(
+                "   [c{}] stt={} mask={} flags={:04X} ctr={:04X} | r0-7 {:?} | r8-15 {:?}",
+                c,
+                status_name(p.status),
+                p.mask_port() as u8,
+                p.flags_port() & 0xFFFF,
+                p.stack_ctr,
+                &regs[0..8],
+                &regs[8..16]
+            );
+        }
+    }
+    println!();
 }
 
 /// 逐周期推进并打印，直到停机/完成、达到单步上限或最大周期。
