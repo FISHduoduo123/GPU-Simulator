@@ -72,6 +72,14 @@ mat_C : .space 4*2
 - 段声明关键字：`.DEFINE` / `.DATA` / `.kernel`（小写也认）；`.define` / `.macro` / `.half` / `.space` 前缀匹配。
 - 没有 `.TEXT` 段；顶层 = 可选 `.DEFINE` + 可选 `.DATA` + 多个 `.kernel`。
 
+**段顺序灵活**：三种段的相对先后可任意调换，不影响结果——
+
+- `.DATA` 可写在 `.kernel` 之前/之后/多个 kernel 之间；多个 `.DATA` 段会按出现顺序合并，统一放在地址 0 起的全局数据区。
+- `.DEFINE`（`.define` / `.macro`）可写在任意位置（包括所有数据/kernel 之后），常量支持向后引用，故顺序无关。
+- 顶层裸 `.half` / `.space`（无 `.DATA` 段）默认算全局数据。
+
+**唯一限制：段之间是平铺、不可嵌套/中途打断。** 在一个 `.kernel` 内部插入 `.DATA` 会结束当前 kernel，其后的指令即「出现在 `.kernel` 之外」而报错。`.DATA` / `.DEFINE` / `.kernel` 必须一段一段地写。
+
 ### 2.3 数据段与标签（`.DATA` 及 kernel 内局部静态区）
 
 - `名字 : .half v1, v2, …` —— 每值占 1 个半字，连续排布；值可用**逗号或空格**分隔，可为表达式。
@@ -120,6 +128,7 @@ DONE
 ```
 
 - `.CONFIG` 必须位于某 `.kernel` 内（否则报错）；每个 kernel 至多一个。
+- **位置灵活**：在 kernel 内可放在开头、指令之间或局部数据声明之后，编译结果不变；**不能放到 `.DATA` 段或顶层**（会报「`.CONFIG` 必须位于 `.kernel` 内」），也不能被 kernel 内的 `.DATA` 打断（同段序限制）。无论写在哪，启动列表区都固定生成在该 kernel 最前。
 - 键值 `key = value` 每行一条：`grid_x` / `grid_y` / `warp_thread_x` / `warp_thread_y` 为数值（可表达式），`next_kernel` 为**下一个 kernel 的名字**（编译器解析成入口地址）。`grid_x/grid_y` 或 `warp_thread_x/warp_thread_y` 缺省/为 0 时报错。
 - **每个 kernel（无论有无 `.CONFIG`）都固定带一个 6 半字的「启动列表区」**，紧贴该 kernel 指令之前（kernel 内部排列 = 启动列表区 → 局部静态区 → 指令区）。6 项：`code_start` / `next` / `grid_x` / `grid_y` / `block_x` / `block_y`。
 - 有 `.CONFIG`：grid/warp_thread 取配置值、`next` 取 `next_kernel` 解析出的地址；无 `.CONFIG`：grid/block 填 0。`next` 未填 / 无下一个 kernel 时记 **0**。
