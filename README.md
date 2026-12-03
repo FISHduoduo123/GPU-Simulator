@@ -49,11 +49,14 @@ GPU/
 | Warp 内存接口 | `docs/warp/warp_mem_if_spec.md` | — | 设计中；同地址 STR 优先级 0>1>2>3 已定 |
 | 全局内存控制器 | `docs/memory/global_mem_controller_spec.md` | — | 设计中（分支 design/memory-decouple） |
 | 全局调度器 | `docs/scheduler_spec.md` | — | 设计中；4 任务包端口 + 3 读口 + `cfg_base_addr` 已定；block 配置列表格式已定（汇编器产出） |
-| GPU 顶层 | `docs/gpu_spec.md` | — | 顶层端口 `start`/`done`/`cfg_addr` 已定；内部装配/全局内存控制器待细说 |
+| GPU 顶层 | `docs/gpu_spec.md` | `src/gpu.rs`（Gpu/Wcu/Warp/Scheduler） | **已实现**：调度器 + 4 warp 槽位 + 全局内存仲裁 + SYNC 栅栏；`start` 上升沿 / `done` 寄存器 |
+| SYNC（跨 warp 同步栅栏） | `docs/warp/sync_spec.md` | `src/gpu.rs` | 已实现（逻辑行为） |
 
 ## 文档
 
 - [`docs/指令集表.md`](docs/指令集表.md) — 24bit 指令集权威字段表（每条指令的编码与字段含义）
 - [`docs/gpu_spec.md`](docs/gpu_spec.md) — GPU 顶层端口（`start`/`done`/`cfg_addr`）与内部装配
+- [`docs/gpu_workflow.md`](docs/gpu_workflow.md) — **GPU 工作流（完整优化版）**：`start`→派发→执行→同步→完成 的整条流水
+- 架构/执行流图：[`docs/diagrams/architecture_gpu.mmd`](docs/diagrams/architecture_gpu.mmd)、[`docs/diagrams/execution_flow_gpu.mmd`](docs/diagrams/execution_flow_gpu.mmd)
 - 顶层索引：`docs/PROJECT_STATUS.md`（交接框架 + 文档指针）、`docs/coding_roadmap.md`（编码就绪清单）、`docs/open_items.md`（架构待办总表 A–E）
 - `docs/` 下另有各模块规格（core / warp / memory）与 Mermaid 架构图（`docs/diagrams/`）

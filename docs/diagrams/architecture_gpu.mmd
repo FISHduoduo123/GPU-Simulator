@@ -1,0 +1,70 @@
+%% ===== GPU 顶层架构（2026-12-03，对应 src/gpu.rs）=====
+%% 说明：全局调度器 + 4×warp 槽位 + 全局内存控制器 + 统一内存 + 跨 warp SYNC 栅栏。
+flowchart TB
+
+    EXT["外部接口<br/>start(入) / done(出) / cfg_addr(入 16bit)"]
+
+    Sched["全局调度器 Scheduler<br/>cfg0..5 / cnt_x,cnt_y / FIFO"]
+
+    subgraph W0["Warp0"]
+        C0["4×ThreadCore"]
+        B0["BRU + PC"]
+        WU0["WCU"]
+    end
+    subgraph W1["Warp1"]
+        C1["4×ThreadCore"]
+        B1["BRU + PC"]
+        WU1["WCU"]
+    end
+    subgraph W2["Warp2"]
+        C2["4×ThreadCore"]
+        B2["BRU + PC"]
+        WU2["WCU"]
+    end
+    subgraph W3["Warp3"]
+        C3["4×ThreadCore"]
+        B3["BRU + PC"]
+        WU3["WCU"]
+    end
+
+    GC["全局内存控制器<br/>同址普通写按 warp 优先级仲裁<br/>读按地址路由/广播"]
+    MEM["统一内存 Memory<br/>16bit 单元（指令+数据同源）"]
+
+    EXT -- "cfg_addr → cfg_base_addr" --> Sched
+    EXT -- "start 上升沿" --> Sched
+
+    Sched -- "task 任务包 ×4（task/task_addr/grid_x/grid_y/block_x/block_y）" --> W0
+    Sched -- "task 任务包" --> W1
+    Sched -- "task 任务包" --> W2
+    Sched -- "task 任务包" --> W3
+
+    Sched -- "rd_addr0/1/2 · rd_data0/1/2（读启动配置）" --> GC
+
+    B0 <--> C0
+    WU0 -- "state/en/init/坐标" --> C0
+    C0 -- "访存/取指/分支/标志/掩码" --> GC
+
+    B1 <--> C1
+    WU1 -- "state/en/init/坐标" --> C1
+    C1 -- "访存/取指/分支/标志/掩码" --> GC
+
+    B2 <--> C2
+    WU2 -- "state/en/init/坐标" --> C2
+    C2 -- "访存/取指/分支/标志/掩码" --> GC
+
+    B3 <--> C3
+    WU3 -- "state/en/init/坐标" --> C3
+    C3 -- "访存/取指/分支/标志/掩码" --> GC
+
+    GC <--> MEM
+    Sched -- "done 判定<br/>（全部派发完 ∧ 全待机 ∧ cfg1==0）" --> EXT
+
+    W0 -- "sync_req" --> SYNC
+    W1 -- "sync_req" --> SYNC
+    W2 -- "sync_req" --> SYNC
+    W3 -- "sync_req" --> SYNC
+    SYNC["跨 warp SYNC 栅栏<br/>所有工作槽位到齐 → 释放"]
+    SYNC -- "sync_release" --> W0
+    SYNC -- "sync_release" --> W1
+    SYNC -- "sync_release" --> W2
+    SYNC -- "sync_release" --> W3

@@ -36,7 +36,7 @@
 | # | 事项 | 现状 | 归属 |
 |---|---|---|---|
 | D1 | **warp 级内存控制接口** | **同拍同地址 STR 仲裁已实现 2026-12-01**（`src/system.rs handle_mem`）；同址读写读旧值、读返回按端口地址路由/同址广播已定（G10）；与全局内存控制器的完整端口/每拍请求数/原子同拍仲裁（→G12/H3）**待细说** | `docs/warp/warp_mem_if_spec.md`；`docs/memory/global_mem_controller_spec.md` |
-| D2 | 内存上移 GPU 全局级（分支 design/memory-decouple） | 方向已确认（断开统一内存、加全局内存控制器）；**当前代码仍用 `system.rs` 内统一 Memory 直连**，未拆线；全局控制器端口/仲裁待细说 | `docs/memory/global_mem_controller_spec.md` |
+| D2 | 内存上移 GPU 全局级（分支 design/memory-decouple） | 方向已确认；**`src/gpu.rs`（2026-12-03）已由 GPU 顶层全局持 Memory、各 warp 经全局仲裁访问，主目标已达成**；剩旧 `system.rs` 统一 Memory 未拆、以及是否按 H4 做物理多端口改造 | `docs/memory/global_mem_controller_spec.md`；`src/gpu.rs` |
 | D3 | 停机（HLT/DONE）后 PC 行为 | ✅ 已定并实现：收尾拍 PC 保持、不再取指 | `src/system.rs` flush |
 | D4 | SYNC 语义 | ✅ **已定（2026-12-03，逻辑行为不落电路）**：warp 内执行到 SYNC → 锁 PC、关所有核使能、发 `sync_req`；所有 warp 都到 → `sync_release` 解锁所有 warp 的 PC 与使能。见 `docs/warp/sync_spec.md`；待写模拟代码 |
 | D5 | WCU 任务地址来源 / 坐标端口用途 | **规格全定（G5/G7/G9 已补）待落码**：`task` 上升沿脉冲、`task_addr` 读全局调度器 kernel 地址原样给 PC、坐标准入并上升沿锁存到 4 坐标寄存器作 MOV type 0011–0110 数据源、`init` 1 拍脉冲发 `br_init`/`core_init`；无源码模块 | `docs/warp/wcu_spec.md` §2/§3 |
@@ -91,7 +91,7 @@
 |---|---|---|
 | H1 | GPU 顶层状态机（`docs/gpu_spec.md`） | **start/done 已定（G1）**：`start` 上升沿触发、`done` 寄存器输出（完成条件成立下沿置1、收到 start 下沿清0）；**剩**：idle/working 状态用内部寄存器、done 后回到 idle 等下一次 start（多 kernel 链在调度器内，GPU 顶层只做一次 start→done 交付） |
 | H2 | 核心 / BRU 任务复位 | ✅ **已定 2026-12-03（并入 G9）**：WCU 增 `core_init`（随 `br_init`）清 regfile/mask/status/stack_ctr，BRU 清收敛+调用栈；落 thread_core_spec §2.1 / bru_spec §2.1 |
-| H3 | 全局内存控制器完整端口表 | **端口数已定**（16rw+7read，§2）；**原子不实现（G12）无需 RMW 仲裁**；读路由/读旧值已定（G10/G11）；**剩**：每端口信号组成（valid/addr/rw/be/wdata/rdata） |
+| H3 | 全局内存控制器完整端口表 | **已确认定稿**（2026-12-03）：16rw+7read 多端口蓝图落 `memory_spec.md` §2.5；剩仅：**物理多端口改造**（`src/memory.rs` 扩 16rw/7read）→ 归入 D2/H4，可选后续 | `docs/memory/memory_spec.md` §2.5 |
 | H4 | 内存芯片实际接口 | 控制器 23 端口 → 内存模块端口数/仲裁；`src/memory.rs` 目前仅单 `Memory` 需扩为多端口模型（**未拆线**，D2） |
 | H5 | 调度器发射细节（scheduler_spec §2.2/§3.3） | **task 脉冲（G7）、坐标→端口映射（G5）、空闲槽位=待机可派（G13）均已定**；剩读下一 kernel 的 6 寄存器/计数器复位节拍 |
 | H6 | 取指时序（warp_mem_if / memory_spec） | **已定（G8）：读/写/取指均当前时钟周期组合完成**；剩余相邻 block 切换拍在途读写是否丢弃待细说 |
@@ -103,7 +103,7 @@
 **已完成落码（2026-12-01）：** B8（`bru.rs` 末块全使能）、C1 栈机制（每核计数器；**PUSH/POP 已改为普通写/读，专用栈端口已移除**）、D1 同址 STR 仲裁（`system.rs`）。
 
 **待用户细说（决定后再写）：**
-1. **D2 全局内存控制器拆线（H4 内存多端口模型）**；H3 每端口信号组成
+1. **H3 每端口信号组成 —— 已确认定稿（memory_spec §2.5）**；D2/H4 物理多端口改造（可选后续）
 2. F4 Mermaid ・ F5 `dump_xlsx.py` 清理
 3. E1–E3 项目级接口 / 运行方式 / 验收标准
 

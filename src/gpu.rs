@@ -1,0 +1,548 @@
+//! GPU 顶层（设备级）—— 规格见 `docs/gpu_spec.md`、`docs/scheduler_spec.md`、`docs/warp/wcu_spec.md`、`docs/warp/sync_spec.md`。
+//!
+//! 内部组成：全局调度器（Scheduler）+ 4 个 warp 槽位（各含 4 线程核心 + BRU + PC + WCU）+
+//! 一块统一内存（[]`Memory`）+ 全局内存控制器（同地址普通写按 warp 优先级仲裁、读按地址路由/广播）+ 跨 warp SYNC 栅栏。
+//!
+//! 行为按「组合 + 上升沿」逐周期推进。原子指令（ATADD/ATSWAP/ATCAS）本期约定**不实现**，
+//! 这类请求在此被忽略（编译器不应生成）。
+
+use crate::bru::{BRU, BruCoreIn};
+use crate::memory::{Memory, BE_CORE, BE_FETCH};
+use crate::thread_core::{op, warp_thread_id, CycleOut, MemReq, ThreadCore, STATUS_NORMAL};
+
+/// 本设备内 warp 槽位数（规格：4）。
+pub const NWARP: usize = 4;
+const NCORE: usize = 4;
+
+// ---------------------------------------------------------------------------
+// WCU：工作 / 待机状态机 + 任务起始地址 + 坐标寄存器
+// ---------------------------------------------------------------------------
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WcuState {
+    /// 待机：等待调度器派发新 block。
+    Standby,
+    /// 工作：正在执行一个 block。
+    Work,
+}
+
+#[derive(Debug, Clone)]
+pub struct Wcu {
+    pub state: WcuState,
+    pub block_x: u16,
+    pub block_y: u16,
+    pub grid_x: u16,
+    pub grid_y: u16,
+    /// 本 block 的代码起始地址（任务包 task_addr）。
+    pub task_addr: u16,
+    /// warp 内存接口使能（`0` 关闭取指/访存、`1` 开启）。
+    pub mem_en: bool,
+    /// 上周期 task 电平（用于上升沿检测）。
+    task_d: bool,
+}
+
+impl Wcu {
+    pub fn new() -> Self {
+        Self {
+            state: WcuState::Standby,
+            block_x: 0,
+            block_y: 0,
+            grid_x: 0,
+            grid_y: 0,
+            task_addr: 0,
+            mem_en: false,
+            task_d: false,
+        }
+    }
+    pub fn reset(&mut self) {
+        *self = Self::new();
+    }
+    /// 逐周期推进。
+    ///
+    /// - `task`：本周期是否收到调度器派发脉冲。
+    /// - `coords`：派发随附的 `(block_x_id, block_y_id, grid_x, grid_y)`（供 MOV type 0011–0110）。
+    /// - `task_addr`：派发随附的代码起始地址。
+    /// - `all_cores_finished`：4 核是否都已进入结束状态（`status≠00`）。
+    ///
+    /// 返回本周期的 `init` 脉冲（task 上升沿置 1 一拍，用于复位核心与 BRU、跳 PC）。
+    pub fn step(
+        &mut self,
+        task: bool,
+        coords: Option<(u16, u16, u16, u16)>,
+        task_addr: u16,
+        all_cores_finished: bool,
+    ) -> bool {
+        let rising = task && !self.task_d;
+        self.task_d = task;
+        let mut init_pulse = false;
+        if rising {
+            self.state = WcuState::Work;
+            self.mem_en = true;
+            self.task_addr = task_addr;
+            if let Some((bx, by, gx, gy)) = coords {
+                self.block_x = bx;
+                self.block_y = by;
+                self.grid_x = gx;
+                self.grid_y = gy;
+            }
+            init_pulse = true;
+        } else if self.state == WcuState::Work && all_cores_finished {
+            self.state = WcuState::Standby;
+            self.mem_en = false;
+        }
+        init_pulse
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Warp 槽位：4 线程核心 + BRU + PC + WCU + SYNC 栅栏状态
+// ---------------------------------------------------------------------------
+#[derive(Debug, Clone)]
+pub struct Warp {
+    pub cores: [ThreadCore; NCORE],
+    pub bru: BRU,
+    pub pc: u16,
+    pub wcu: Wcu,
+    /// 本周期 4 核使能（将广播给核心）。
+    pub en: [bool; NCORE],
+    /// 是否冻结在 SYNC 栅栏等待所有 warp 到齐。
+    pub freeze: bool,
+    /// 已到达当前 SYNC 栅栏（输出给栅栏）。
+    pub sync_req: bool,
+}
+
+impl Warp {
+    pub fn new(warp_id: u16) -> Self {
+        let mut cores = [(); NCORE].map(|_| ThreadCore::default());
+        for k in 0..NCORE {
+            let mut t = ThreadCore::default();
+            t.ctx.thread_id = warp_thread_id(k);
+            t.ctx.warp_id = warp_id;
+            cores[k] = t;
+        }
+        Self {
+            cores,
+            bru: BRU::new(),
+            pc: 0,
+            wcu: Wcu::new(),
+            en: [true; NCORE],
+            freeze: false,
+            sync_req: false,
+        }
+    }
+    pub fn reset(&mut self) {
+        for c in self.cores.iter_mut() {
+            c.reset();
+        }
+        self.bru.reset();
+        self.pc = 0;
+        self.wcu.reset();
+        self.en = [true; NCORE];
+        self.freeze = false;
+        self.sync_req = false;
+    }
+    /// 把 WCU 坐标寄存器值写给 4 核的线程上下文（MOV type 0011–0110 数据源）。
+    pub fn set_coords(&mut self, block_x: u16, block_y: u16, grid_x: u16, grid_y: u16) {
+        for c in self.cores.iter_mut() {
+            c.ctx.block_x_id = block_x;
+            c.ctx.block_y_id = block_y;
+            c.ctx.grid_x_line = grid_x;
+            c.ctx.grid_y_line = grid_y;
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 全局调度器：读配置项 → 6 寄存器 → 二维 block 堆按行派发到待机 warp
+// ---------------------------------------------------------------------------
+#[derive(Debug, Clone)]
+pub struct Scheduler {
+    /// 配置项：cfg0=代码起始地址 / cfg1=下一个 kernel 列表基址(0=结束) / cfg2,3=block_x,block_y / cfg4,5=grid_x,grid_y。
+    pub cfg: [u16; 6],
+    pub cfg_loaded: bool,
+    /// 派发光标（0 基）。
+    pub nxt_x: u16,
+    pub nxt_y: u16,
+    /// 当前正在读的 kernel 列表基址。
+    pub list_base: u16,
+    pub need_cfg: bool,
+    /// 本 kernel 的 block 是否已全部派完。
+    pub all_dispatched: bool,
+}
+
+impl Scheduler {
+    pub fn new() -> Self {
+        Self {
+            cfg: [0; 6],
+            cfg_loaded: false,
+            nxt_x: 0,
+            nxt_y: 0,
+            list_base: 0,
+            need_cfg: false,
+            all_dispatched: false,
+        }
+    }
+    /// 启动 / 链式换核：准备从 `base` 读配置项。
+    pub fn start(&mut self, base: u16) {
+        self.list_base = base;
+        self.need_cfg = true;
+        self.cfg_loaded = false;
+        self.nxt_x = 0;
+        self.nxt_y = 0;
+        self.all_dispatched = false;
+    }
+    /// 单周期组合读配置项（调度器 3 个读口并行读 `base, base+2, base+4`，各 32bit → 6 个 16bit 寄存器）。
+    pub fn load_cfg(&mut self, mem: &Memory) {
+        if !self.need_cfg {
+            return;
+        }
+        let a = self.list_base as u32;
+        let r0 = mem.read32(a, BE_FETCH); // 低=代码起始, 高=下一个 kernel 列表
+        let r1 = mem.read32(a + 2, BE_FETCH); // block_x, block_y
+        let r2 = mem.read32(a + 4, BE_FETCH); // grid_x, grid_y
+        self.cfg[0] = r0 as u16;
+        self.cfg[1] = (r0 >> 16) as u16;
+        self.cfg[2] = r1 as u16;
+        self.cfg[3] = (r1 >> 16) as u16;
+        self.cfg[4] = r2 as u16;
+        self.cfg[5] = (r2 >> 16) as u16;
+        self.need_cfg = false;
+        self.cfg_loaded = true;
+    }
+    /// 本周期派发到各槽位：只对「待机槽位」派发下一个 block（返回每个 warp 是否派发、随附任务包）。
+    pub fn dispatch(
+        &self,
+        warps_standby: [bool; NWARP],
+    ) -> [Option<Dispatch>; NWARP] {
+        let mut out = [None, None, None, None];
+        if !self.cfg_loaded || self.all_dispatched {
+            return out;
+        }
+        let mut nx = self.nxt_x;
+        let mut ny = self.nxt_y;
+        for k in 0..NWARP {
+            if !warps_standby[k] {
+                continue;
+            }
+            if ny > self.cfg[3] {
+                break; // block 派完
+            }
+            out[k] = Some(Dispatch {
+                addr: self.cfg[0],
+                block_x_id: nx,
+                block_y_id: ny,
+                grid_x: self.cfg[4],
+                grid_y: self.cfg[5],
+            });
+            nx = nx.wrapping_add(1);
+            if nx > self.cfg[2] {
+                nx = 0;
+                ny = ny.wrapping_add(1);
+            }
+        }
+        out
+    }
+    /// 派发结束后的游标推进（本周期派发量已知）。返回是否全部派完。
+    pub fn commit_dispatch(&mut self, dispatched: usize, block_x: u16, block_y: u16, base_nx: u16, base_ny: u16) {
+        // 以「实际派发数量」推进游标，与 dispatch 内部一致：每位派发 nxt_x+1，超行换行。
+        let mut nx = base_nx;
+        let mut ny = base_ny;
+        for _ in 0..dispatched {
+            nx = nx.wrapping_add(1);
+            if nx > block_x {
+                nx = 0;
+                ny = ny.wrapping_add(1);
+            }
+        }
+        self.nxt_x = nx;
+        self.nxt_y = ny;
+        self.all_dispatched = ny > block_y;
+    }
+}
+
+/// 调度器派发给一个 warp 的任务包。
+#[derive(Debug, Clone, Copy)]
+pub struct Dispatch {
+    pub addr: u16,
+    pub block_x_id: u16,
+    pub block_y_id: u16,
+    pub grid_x: u16,
+    pub grid_y: u16,
+}
+
+// ---------------------------------------------------------------------------
+// GPU 顶层
+// ---------------------------------------------------------------------------
+/// 单周期输出（供命令行打印）。
+#[derive(Debug, Clone)]
+pub struct GpuOut {
+    pub cycle: u64,
+    pub running: bool,
+    pub done: bool,
+    /// 每 warp：pc / 状态机 / 使能 / 是否停在栅栏。
+    pub warps: [(u16, WcuState, [bool; NCORE], bool); NWARP],
+    /// 调度器游标与配置。
+    pub sched: (u16, u16, bool),
+}
+
+/// 顶层 GPU 设备。
+#[derive(Debug, Clone)]
+pub struct Gpu {
+    /// 启动时读取的 kernel 列表基地址（block 配置列表）。
+    pub cfg_base: u16,
+    /// 统一内存（指令 + 数据同源）。
+    pub mem: Memory,
+    pub sched: Scheduler,
+    pub warps: [Warp; NWARP],
+    pub running: bool,
+    pub done: bool,
+    start_d: bool,
+    cycle: u64,
+}
+
+impl Gpu {
+    /// 构造 GPU：内存长度（半字数）+ 启动地址。
+    pub fn new(mem_words: usize, cfg_base: u16) -> Self {
+        let mut warps: [Warp; NWARP] = [(); NWARP]
+            .map(|_| Warp::new(0));
+        for k in 0..NWARP {
+            warps[k] = Warp::new(k as u16);
+            // 预设 warp_id（二维打包：x=槽位 >> 1、y=槽位 & 1，与 thread_id 一致）。
+            for c in warps[k].cores.iter_mut() {
+                c.ctx.warp_id = warp_thread_id(k);
+            }
+        }
+        Self {
+            cfg_base,
+            mem: Memory::new(mem_words),
+            sched: Scheduler::new(),
+            warps,
+            running: false,
+            done: false,
+            start_d: false,
+            cycle: 0,
+        }
+    }
+
+    /// 把 24bit 指令按大端 2 半字写入 `addr`（`unit[addr]=I[23:8]`、`unit[addr+1]=I[7:0]<<8`）。
+    pub fn load_instr(&mut self, addr: u16, i: u32) {
+        self.mem.write(addr as u32, (i >> 8) as u16);
+        self.mem.write((addr as u32).wrapping_add(1), ((i & 0xFF) as u16) << 8);
+    }
+
+    /// 写一个 16bit 数据单元（配置列表/数据区用）。
+    pub fn store_unit(&mut self, addr: u16, v: u16) {
+        self.mem.write(addr as u32, v);
+    }
+
+    /// 推进一个周期。`start` 上升沿启动。
+    pub fn step(&mut self, start: bool) -> GpuOut {
+        self.cycle = self.cycle.wrapping_add(1);
+
+        let start_rising = start && !self.start_d;
+        self.start_d = start;
+        if start_rising && !self.running {
+            self.running = true;
+            self.done = false;
+            for w in self.warps.iter_mut() {
+                w.reset();
+            }
+            self.sched = Scheduler::new();
+            self.sched.start(self.cfg_base);
+        }
+
+        if !self.running || self.done {
+            return self.out();
+        }
+
+        // 1) 读配置项（组合，单周期）
+        self.sched.load_cfg(&self.mem);
+
+        // 2) 判断各槽位是否可派发（先判断）
+        let mut standby = [false; NWARP];
+        for k in 0..NWARP {
+            standby[k] = self.warps[k].wcu.state == WcuState::Standby;
+        }
+        let base_nx = self.sched.nxt_x;
+        let base_ny = self.sched.nxt_y;
+        let disp = self.sched.dispatch(standby);
+        let dispatched = disp.iter().filter(|d| d.is_some()).count();
+        self.sched.commit_dispatch(dispatched, self.sched.cfg[2], self.sched.cfg[3], base_nx, base_ny);
+
+        // 3) WCU 推进 + init 脉冲（task 上升沿）
+        let mut init_pulse = [false; NWARP];
+        for k in 0..NWARP {
+            let all_finished = self.warps[k]
+                .cores
+                .iter()
+                .all(|c| c.status != STATUS_NORMAL);
+            let d = disp[k];
+            init_pulse[k] = self.warps[k].wcu.step(
+                d.is_some(),
+                d.map(|x| (x.block_x_id, x.block_y_id, x.grid_x, x.grid_y)),
+                d.map(|x| x.addr).unwrap_or(0),
+                all_finished,
+            );
+            self.warps[k].set_coords(
+                self.warps[k].wcu.block_x,
+                self.warps[k].wcu.block_y,
+                self.warps[k].wcu.grid_x,
+                self.warps[k].wcu.grid_y,
+            );
+            if init_pulse[k] {
+                // G9：init 1 拍 → 复位 BRU（清栈+全使能）与核心，PC 跳任务地址
+                self.warps[k].bru.reset();
+                for c in self.warps[k].cores.iter_mut() {
+                    c.reset();
+                }
+                self.warps[k].pc = self.warps[k].wcu.task_addr;
+                self.warps[k].en = [true; NCORE];
+                self.warps[k].freeze = false;
+                self.warps[k].sync_req = false;
+                self.warps[k].set_coords(
+                    self.warps[k].wcu.block_x,
+                    self.warps[k].wcu.block_y,
+                    self.warps[k].wcu.grid_x,
+                    self.warps[k].wcu.grid_y,
+                );
+            }
+        }
+
+        // 4) 取指 + 执行
+        let mut instrs = [0u32; NWARP];
+        let mut outs: [[CycleOut; NCORE]; NWARP] = [[CycleOut::default(); NCORE]; NWARP];
+        for k in 0..NWARP {
+            let active = self.warps[k].wcu.state == WcuState::Work
+                && !self.warps[k].freeze
+                && self.warps[k].wcu.mem_en;
+            instrs[k] = if active {
+                (self.mem.read32be(self.warps[k].pc as u32, BE_FETCH)) >> 8
+            } else {
+                0
+            };
+            if active {
+                for c in 0..NCORE {
+                    outs[k][c] = self.warps[k].cores[c].cycle(self.warps[k].en[c], instrs[k]);
+                }
+            }
+        }
+
+        // 5) 收集内存请求（warp 内：同地址普通写只取低索引核；读不仲裁）
+        let mut mem_reads: Vec<(usize, usize, MemReq)> = Vec::new();
+        let mut mem_writes: Vec<(usize, MemReq)> = Vec::new();
+        for k in 0..NWARP {
+            if self.warps[k].wcu.state != WcuState::Work || self.warps[k].freeze {
+                continue;
+            }
+            let mut seen_addr: Vec<u32> = Vec::new();
+            for c in 0..NCORE {
+                let m = outs[k][c].mem;
+                if m.valid && m.is_write {
+                    if !seen_addr.contains(&m.addr) {
+                        seen_addr.push(m.addr);
+                        mem_writes.push((k, m));
+                    }
+                }
+                if m.valid && m.is_read {
+                    mem_reads.push((k, c, m));
+                }
+            }
+        }
+
+        // 6) 全局内存：先读（旧值），后写（全局同址普通写按 warp 优先级 0>1>2>3 只取一个）
+        let mut rdvals: Vec<(usize, usize, u8, u16)> = Vec::new();
+        for (k, c, m) in &mem_reads {
+            let v = self.mem.read32(m.addr, BE_CORE);
+            rdvals.push((*k, *c, m.dst, (v & 0xFFFF) as u16));
+        }
+        {
+            let mut written: Vec<u32> = Vec::new();
+            for k in 0..NWARP {
+                for (wk, m) in &mem_writes {
+                    if *wk == k && !written.contains(&m.addr) {
+                        self.mem.write32(m.addr, BE_CORE, m.wdata as u32);
+                        written.push(m.addr);
+                    }
+                }
+            }
+        }
+        for (k, c, dst, val) in &rdvals {
+            self.warps[*k].cores[*c].apply_load(*dst, *val);
+        }
+
+        // 7) 每 warp 收尾：SYNC 检测、BRU、PC 更新
+        for k in 0..NWARP {
+            let w = &mut self.warps[k];
+            let active = w.wcu.state == WcuState::Work && !w.freeze && w.wcu.mem_en;
+            let hit_sync = active && (((instrs[k] >> 20) & 0xF) as u8) == op::SYNC;
+
+            if hit_sync {
+                // 进入等待：本拍已执行 SYNC（空操作），此后冻结；PC 停在 SYNC 下一条
+                w.freeze = true;
+                w.sync_req = true;
+                w.en = [false; NCORE];
+            } else if active {
+                let mut inv = [BruCoreIn::default(); NCORE];
+                for c in 0..NCORE {
+                    inv[c] = BruCoreIn::from_out(&outs[k][c], w.cores[c].mask_port(), w.en[c]);
+                }
+                let bo = w.bru.step(&inv, w.pc);
+                w.en = bo.en;
+                if bo.jump_req {
+                    w.pc = bo.jump_addr;
+                } else {
+                    w.pc = w.pc.wrapping_add(2);
+                }
+            }
+            // init_pulse / freeze / standby 时 PC 已在本周期初处理（init）或保持不变（freeze/standby）
+        }
+
+        // 8) SYNC 栅栏：所有工作槽位均到达 → 释放
+        let work_synced = self
+            .warps
+            .iter()
+            .filter(|w| w.wcu.state == WcuState::Work)
+            .all(|w| w.sync_req);
+        if work_synced {
+            for k in 0..NWARP {
+                if self.warps[k].sync_req {
+                    self.warps[k].freeze = false;
+                    self.warps[k].sync_req = false;
+                    self.warps[k].en = [true; NCORE];
+                }
+            }
+        }
+
+        // 9) 结束判定：全部派发完且全部待机 → cfg1==0 ⇒ done；否则链式读下一 kernel
+        let all_standby = self.warps.iter().all(|w| w.wcu.state == WcuState::Standby);
+        if self.sched.all_dispatched && all_standby {
+            if self.sched.cfg[1] == 0 {
+                self.done = true;
+            } else {
+                // 链式：读下一个 kernel 列表继续
+                let next = self.sched.cfg[1];
+                self.sched.start(next);
+                for w in self.warps.iter_mut() {
+                    w.reset();
+                }
+            }
+        }
+
+        self.out()
+    }
+
+    fn out(&self) -> GpuOut {
+        let sd = (self.sched.nxt_x, self.sched.nxt_y, self.sched.cfg_loaded);
+        let mut warps = [(0u16, WcuState::Standby, [false; NCORE], false); NWARP];
+        for k in 0..NWARP {
+            let w = &self.warps[k];
+            warps[k] = (w.pc, w.wcu.state, w.en, w.sync_req);
+        }
+        GpuOut {
+            cycle: self.cycle,
+            running: self.running,
+            done: self.done,
+            warps,
+            sched: sd,
+        }
+    }
+}

@@ -1,0 +1,37 @@
+%% ===== GPU 执行流（2026-12-03，对应 src/gpu.rs::step）=====
+%% 顶层的周期级状态机：idle → 读配置 → 派发 → WCU 启动 → 执行 → 同步 → 完成。
+flowchart TB
+
+    S0(("上电：idle<br/>done=0")) --> S1{"start 上升沿?"}
+    S1 -- "否" --> S1
+    S1 -- "是" --> A1["复位 4 warp + 调度器<br/>Sched.start(cfg_base)"]
+    A1 --> A2["读配置列表（组合 1 拍）<br/>base/base+2/base+4 → cfg0..5"]
+    A2 --> A3["工作态：逐周期扫描 warp 槽位"]
+
+    A3 --> B1{"该 warp 待机?<br/>(WCU state=Standby)"}
+    B1 -- "否" --> A3
+    B1 -- "是" --> B2["组合设任务包（task 脉冲）<br/>task_addr=cfg0 + 坐标(当前位置)"]
+    B2 --> B3["推进 cnt_x；cnt_x&gt;block_x 时<br/>cnt_x=0、cnt_y+1"]
+    B3 --> C1["WCU task 上升沿<br/>Standby→Work、锁存坐标、mem_en=1"]
+
+    C1 --> C2["init 1 拍<br/>复位 BRU（清栈+en=1111）+ 复位核心"]
+    C2 --> C3["PC 跳 task_addr；取指大端<br/>(read32be(pc)>>8)"]
+    C3 --> D1["4 核 SIMT 执行 cycle(en,instr)"]
+    D1 --> D2["收集访存：warp 内同址普通写<br/>只取最低索引核；读不仲裁"]
+    D2 --> D3["全局内存：先读(旧值)后写<br/>同址普通写按 warp 优先级取一个"]
+    D3 --> D4{"本拍遇 SYNC?"}
+    D4 -- "否" --> D5{"4 核全结束?<br/>(status≠00)"}
+    D4 -- "是" --> E1["冻结：锁 PC、关使能、<br/>sync_req=1"]
+    E1 --> E2{"所有工作 warp<br/>均已到齐?"}
+    E2 -- "否" --> E1
+    E2 -- "是" --> E3["释放：解除锁 PC、en=1111、<br/>清 sync_req"]
+    E3 --> D5
+
+    D5 -- "否" --> A3
+    D5 -- "是" --> F1["WCU：Work→Standby"]
+    F1 --> F2{"全部 block 派发完 ∧<br/>全部 warp 待机?"}
+    F2 -- "否（还有 block/未结束）" --> A3
+    F2 -- "是" --> F3{"cfg1(next)==0?"}
+    F3 -- "否 → 链式读下一 kernel" --> A2
+    F3 -- "是" --> G1["done=1（寄存器，下沿置位）<br/>等下次 start"]
+    G1 --> S1

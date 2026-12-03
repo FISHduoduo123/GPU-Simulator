@@ -40,6 +40,9 @@
 | `docs/指令集表.md` | **指令集表**（24bit 编码权威字段表：位布局 op=I[23:20] + f1..f5、各指令字段语义、取指/PC 对齐；已由用户逐条确认） |
 | `docs/diagrams/architecture_modules.mmd` | Mermaid 视图：模块连接架构 |
 | `docs/diagrams/architecture_bru_flow.mmd` | Mermaid 视图：BRU 逻辑流程 |
+| `docs/gpu_workflow.md` | **GPU 工作流（完整优化版）**：`start`→派发→执行→同步→完成 整条设备级流水 + G 系规则速查 |
+| `docs/diagrams/architecture_gpu.mmd` | Mermaid 视图：**GPU 顶层架构**（调度器 + 4 warp + 全局内存控制器 + 内存 + SYNC 栅栏） |
+| `docs/diagrams/execution_flow_gpu.mmd` | Mermaid 视图：**GPU 执行流**（周期级状态机） |
 > 每份文档自带「变更记录」，修订沿革以该文档为准。
 
 ## 3. 工程文件
@@ -109,3 +112,4 @@
 - 2026-12-02（追加）：**内存端口数匹配**（global_mem_controller_spec §2）= **16 读写 + 7 读**（4 warp×「4 读写+1 读」＋调度器 3 读）；**warp 内只对「同拍同地址普通写」仲裁**（优先级高的读写端口有请求、其余丢弃），读不仲裁（warp_mem_if_spec §3.1）；**warp 间仲裁（global_mem_controller_spec §3.2）**——同地址普通写按 warp 优先级 0>1>2>3 只取一个 warp 写请求、同地址读按广播给相关 warp 对应端口。读写同拍共存与原子同地址仲裁待细说。未写代码、未提交。
 - 2026-12-02（追加）：**GPU done 时机更正**（scheduler_spec §3.2 / gpu_spec §3.2）——调度器 `cnt_y > block_y`（全部 block 派发完）后**不能立即 done**，须**等所有 warp 槽位都执行完（进待机）**，再结合 `cfg1==0` 才置 `done=1`。未写代码、未提交。
 - 2026-12-03：**G 系待办闭合**（G1 start 上升沿/done 寄存器、G2 block 0 基计数、G3 链尾哨兵=0、G4 先判后派、G5 WCU 坐标寄存器、G6 block=warp 线程匹配、G7 task 上升沿脉冲、G8 读/取指当前周期、G9+H2 task 复位 init 脉冲、G10 读返回端口路由、G11 调度器读同策略、G13 编译器铺满）；**原子 G12/C2 与对齐 C3/G2 本期不实现**；**SYNC 添加规格（D4/H7，`docs/warp/sync_spec.md`，逻辑行为不落电路）**。
+- 2026-12-03（追加）：**GPU 顶层已实现**（`src/gpu.rs`：全局调度器 + 4 warp 槽位（4 核+BRU+PC+WCU）+ 全局内存仲裁 + SYNC 栅栏；`start` 上升沿 / `done` 寄存器；冒烟 6 周期跑通 PUSH/POP/DONE）。**新增 `docs/gpu_workflow.md`（工作流完整优化版）与两张详图** `docs/diagrams/architecture_gpu.mmd`、`docs/diagrams/execution_flow_gpu.mmd`。
