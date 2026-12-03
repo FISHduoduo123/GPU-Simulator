@@ -60,6 +60,7 @@
 |---|---|---|
 | 指令端口 | **24bit** | 取自共享取指通道 `g_rdata[31:8]`（`instr = g_rdata >> 8`） |
 | 使能端口 `en` | 1bit | `en=1` 执行；`en=0` 当 NOP |
+| 初始端口 `core_init` | 1bit | 接 WCU `init` 的 1 拍脉冲（**2026-12-03 G9**）：收到后**下一周期上升沿清空核心内部状态**（寄存器组/掩码/系统状态/栈计数器/整数与浮点标志）；随 BRU 的 `br_init` 一起用于新任务启动 |
 | 访存接口 | 见 §3.4 | 读/写请求与读返回 |
 
 ### 2.2 输出
@@ -158,6 +159,7 @@
 - 2026-11-28：PUSH/POP 改走专用栈请求输出端口（`stack_op`2/`stack_addr`17=r15/`stack_wdata`16），不再用普通访存口直发 r15 地址；有效地址与计数器由内存控制器完成（见 `docs/memory/global_mem_controller_spec.md` §3.1）。待落码。
 - 2026-12-01：**栈计数器更正为每核维护**（16bit、初 0、回绕）：PUSH 用 `r15+ctr`、下拍 `ctr+1`；POP 用 `r15+(ctr-1)`、下拍 `ctr-1`。已落码 `src/thread_core.rs`。
 - 2026-12-01：**去掉 PUSH/POP 专用栈请求端口**——地址在核心内算好后，PUSH 直接发**普通写**、POP 直接发**普通读**（同一 `MemReq` 访存口），不再有 `stack_op/stack_addr/stack_wdata/stack_dst`。已落码并验证（LIFO 正常）。
+- 2026-12-03（G9）：新增 **`core_init` 输入端口**（接 WCU `init` 1 拍脉冲，随 `br_init`）——收到后下一周期上升沿**清空核心内部状态**（寄存器组/掩码/系统状态/栈计数器/标志）；见 §2.1。待落码。
 - 2026-11-27：MOV type 0011/0100/0101/0110 的取值来源改为 **warp 外部输入端口** `block_x/block_y/grid_x/grid_y`（16bit，4 核共享同值；原误称 32bit 已更正为 16bit），见 `docs/warp/warp_spec.md` §2；warp_id(type 0010) 暂写死待定。待落码。
 - 2026-11-28：MOV type 0001=**warp_thread_id**（2D 编号，x 高 8 位、y 低 8 位；4 线程 warp 核 k→x=k>>1、y=k&1，值 `(x<<8)|y`）；type 0010=**warp_id**（warp 级输入端口，2D 编号同打包，4 核共享，默认 0）。均 16bit 写入 rd=f1。详见 `docs/指令集表.md` MOV type 子表。**已落码实现**（`warp_thread_id()` + `GpuSystem::set_warp_inputs`，cargo build 通过并实测）。
 - 2026-12-01：**与 `docs/core/core_components.md` 合并**——内部组成总图（§1.1）与组件清单（§1.2）并入本文档；`core_components.md` 删除；关联引用更新为本文档。
