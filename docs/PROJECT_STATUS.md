@@ -29,6 +29,8 @@
 | `docs/warp/bru_spec.md` | BRU（分支端口 + 外部接口 + 内部逻辑：BRA/BRAF 收敛栈/CALL·RET/BRAP·REA） |
 | `docs/warp/pc_spec.md` | 程序计数器 PC（jump_req=1→跳转地址，否则+2，溢出置0） |
 | `docs/warp/warp_spec.md` | Warp 组成：4 核心 + BRU + PC + 内存接口 构成一个 warp |
+| `docs/warp/sync_spec.md` | **SYNC**（warp 间同步栅栏：warp 锁 PC+关使能+发 sync_req，全 warp 到齐后释放；逻辑行为描述，未落电路） |
+| `docs/warp/wcu_spec.md` | Warp 控制单元（工作/待机状态机、task 上升沿脉冲、init 复位、坐标寄存器） |
 | `docs/warp/warp_mem_if_spec.md` | **warp 级内存控制接口**（汇聚 4 核访存/栈/取指请求，warp 内仲裁后连全局内存控制器；同地址 STR 优先级 0>1>2>3 已定） |
 | `docs/warp/wcu_spec.md` | **Warp 控制单元 WCU**（工作/待机状态机；`core_status`×4 + `task` 入；`state`/`wcu_jump_addr`/`wcu_jump_req`/`pc_mux_sel` 出；停后待机、收任务再工作） |
 | `docs/gpu_spec.md` | **GPU 顶层**（端口 `start`/`done`/`cfg_addr`；内部=调度器 + 4 warp 槽位 + 全局内存控制器） |
@@ -106,3 +108,4 @@
 - 2026-12-02（追加）：**warp 内存控制接口新增使能输入 `enable`**（`docs/warp/warp_mem_if_spec.md` §2.2，接 WCU 输出 `mem_en`）：`0` 关闭接口（不发起访存/取指/仲裁）、`1` 开启。**WCU 新增输出 `mem_en`**（§3.5）：收到全部核心停机→下周期置 0 关闭；收到新 block→下周期置 1 打开。未写代码、未提交。
 - 2026-12-02（追加）：**内存端口数匹配**（global_mem_controller_spec §2）= **16 读写 + 7 读**（4 warp×「4 读写+1 读」＋调度器 3 读）；**warp 内只对「同拍同地址普通写」仲裁**（优先级高的读写端口有请求、其余丢弃），读不仲裁（warp_mem_if_spec §3.1）；**warp 间仲裁（global_mem_controller_spec §3.2）**——同地址普通写按 warp 优先级 0>1>2>3 只取一个 warp 写请求、同地址读按广播给相关 warp 对应端口。读写同拍共存与原子同地址仲裁待细说。未写代码、未提交。
 - 2026-12-02（追加）：**GPU done 时机更正**（scheduler_spec §3.2 / gpu_spec §3.2）——调度器 `cnt_y > block_y`（全部 block 派发完）后**不能立即 done**，须**等所有 warp 槽位都执行完（进待机）**，再结合 `cfg1==0` 才置 `done=1`。未写代码、未提交。
+- 2026-12-03：**G 系待办闭合**（G1 start 上升沿/done 寄存器、G2 block 0 基计数、G3 链尾哨兵=0、G4 先判后派、G5 WCU 坐标寄存器、G6 block=warp 线程匹配、G7 task 上升沿脉冲、G8 读/取指当前周期、G9+H2 task 复位 init 脉冲、G10 读返回端口路由、G11 调度器读同策略、G13 编译器铺满）；**原子 G12/C2 与对齐 C3/G2 本期不实现**；**SYNC 添加规格（D4/H7，`docs/warp/sync_spec.md`，逻辑行为不落电路）**。

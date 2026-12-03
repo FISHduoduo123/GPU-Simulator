@@ -28,8 +28,8 @@
 | # | 事项 | 现状 | 归属 |
 |---|---|---|---|
 | C1 | 访存协议 | STR/LDR base+off 骨架已实现；**栈（PUSH/POP）已实现 2026-12-01**——每核维护 16bit 计数器，地址在核心算好（PUSH=r15+ctr、POP=r15+ctr-1；PUSH 下拍+1、POP 本拍组合-1 下拍提交），**PUSH/POP 已改为普通写/读请求**（无专用栈端口）；**读响应时序已定 2026-12-02：读/写/取指均在当前时钟周期内完成（组合、无握手、无额外延迟）** | `docs/core/thread_core_spec.md` §3.4；`docs/memory/global_mem_controller_spec.md` §3.1；`docs/memory/memory_spec.md` §1 |
-| C2 | 原子协议 | ATADD/ATSWAP/ATCAS 现为单周期 RMW 临时语义；ATCAS 专用 cmp/new 端口、P0/P1/P2 排队、同拍同地址原子仲裁未定 | `docs/memory/memory_spec.md`；`docs/指令集表.md`（P0/P1/P2） |
-| C3 | 内存字节粒度 | 已按 16bit 单元 + 32bit 带字节使能（`BE_CORE=01`/`BE_FETCH=11`，`read32/write32/read32be`）；字节级 `Vec<u8>` 与非对齐行为未做 | `docs/memory/memory_spec.md` §3.2/§3.3 |
+| C2 | 原子协议 | ✅ **本期不实现（2026-12-03）**：ATADD/ATSWAP/ATCAS 不在本期范围；保留 STR/LDR 普通访存，P0/P1/P2 不排队；如后续实现需补 RMW 仲裁 | `docs/memory/memory_spec.md`；`docs/指令集表.md`（P0/P1/P2） |
+| C3 | 内存字节粒度 / 对齐 | **本期不需对齐处理（2026-12-03）**：维持 16bit 单元 + 32bit 带字节使能（`BE_CORE=01`/`BE_FETCH=11`）；字节级 `Vec<u8>` 与非对齐行为**不做**（编译器保证对齐；调度器读 3 个连续 16bit 天然对齐） | `docs/memory/memory_spec.md` §3.2/§3.3 |
 
 ## D. Warp / 系统级
 
@@ -38,7 +38,7 @@
 | D1 | **warp 级内存控制接口** | **同拍同地址 STR 仲裁已实现 2026-12-01**（`src/system.rs handle_mem`）；同址读写读旧值、读返回按端口地址路由/同址广播已定（G10）；与全局内存控制器的完整端口/每拍请求数/原子同拍仲裁（→G12/H3）**待细说** | `docs/warp/warp_mem_if_spec.md`；`docs/memory/global_mem_controller_spec.md` |
 | D2 | 内存上移 GPU 全局级（分支 design/memory-decouple） | 方向已确认（断开统一内存、加全局内存控制器）；**当前代码仍用 `system.rs` 内统一 Memory 直连**，未拆线；全局控制器端口/仲裁待细说 | `docs/memory/global_mem_controller_spec.md` |
 | D3 | 停机（HLT/DONE）后 PC 行为 | ✅ 已定并实现：收尾拍 PC 保持、不再取指 | `src/system.rs` flush |
-| D4 | SYNC 语义 | 当前为不阻塞桩（`src/thread_core.rs` op::SYNC 置空）；阻塞/栅栏语义待定 | `docs/core/thread_core_spec.md` §3.3 |
+| D4 | SYNC 语义 | ✅ **已定（2026-12-03，逻辑行为不落电路）**：warp 内执行到 SYNC → 锁 PC、关所有核使能、发 `sync_req`；所有 warp 都到 → `sync_release` 解锁所有 warp 的 PC 与使能。见 `docs/warp/sync_spec.md`；待写模拟代码 |
 | D5 | WCU 任务地址来源 / 坐标端口用途 | **规格全定（G5/G7/G9 已补）待落码**：`task` 上升沿脉冲、`task_addr` 读全局调度器 kernel 地址原样给 PC、坐标准入并上升沿锁存到 4 坐标寄存器作 MOV type 0011–0110 数据源、`init` 1 拍脉冲发 `br_init`/`core_init`；无源码模块 | `docs/warp/wcu_spec.md` §2/§3 |
 | D6 | **全局调度器**：block 列表格式、输出端口、槽位释放 | **大方向已定**：block→4 槽位/FIFO/1 block=1 warp=4 核、§4 启动列表区格式已定案、§2.2 输出端口已定（task 脉冲 G7/坐标映射 G5）；槽位释放=全核待机(WCU state=1)即可再派（G13）；剩读下一 kernel 时 6 寄存器/计数器复位节拍；无源码模块 | `docs/scheduler_spec.md` |
 | D7 | warp 外部输入端口 `block_x/block_y/grid_x/grid_y`(16bit) + MOV type 0011–0110 改接 | ✅ 已落码 2026-11-28（`GpuSystem::set_warp_inputs`） | `docs/warp/warp_spec.md` §2 |
@@ -72,7 +72,7 @@
 | # | 事项 | 缺口 |
 |---|---|---|
 | G1 | GPU 顶层状态机 / 再启动 | ✅ **已定 2026-12-03**：`start`=**上升沿触发**（非轮询电平）；`done`=**寄存器输出**——完成条件(`cnt_y>block_y` ∧ 全 warp 待机 ∧ `cfg1==0`)的下个上升沿置 1，收到 `start` 上升沿的下个上升沿清 0 |
-| G2 | 配置对齐 / block 计数 | **部分已定（2026-12-03）：`block_x/block_y` 为 0 基最大坐标（维数=+1，`0,0`=1 个 block），不做空 kernel 判定**；剩 `cfg_addr` 对齐/奇址行为未定义（编译器产出保证对齐即可） |
+| G2 | 配置对齐 / block 计数 | ✅ **已定（2026-12-03）**：`block_x/block_y` 为 0 基最大坐标（维数=+1，`0,0`=1 个 block）；**对齐处理不需要**（C3），编译器产出保证对齐即可 |
 | G3 | 链尾哨兵冲突 | ✅ **已定 2026-12-03**：与 G1 一致——kernel 列表基址寄存器 `cfg1`(next) 为 **0** → 正常 done；非 0 → 不 done、按该地址读下一 kernel 配置继续链（哨兵=0，非 0xFFFF） |
 | G4 | 计数 / 换行边界 | ✅ **已定 2026-12-03**：每周期**先判断 → 再派发 → 下周期上升沿更新计数**（`cnt_x`/`cnt_y`） |
 | G5 | 命名歧义（block_x/block_y） | ✅ **已定 2026-12-03**：调度器内部 2×计数器 `cnt_x/cnt_y` 出 block 坐标、grid 直接取自 `cfg4/cfg5`；两值经任务包发给 warp，**WCU 新增 4 个坐标寄存器**（下个上升沿锁存）作 MOV type 0011–0110 共享数据源；cfg2/3=block 数量、任务包内为坐标，语义已厘清（见 wcu_spec §3.6） |
@@ -82,7 +82,7 @@
 | G9 | **任务状态初始化** | ✅ **已定 2026-12-03**：WCU 收调度器 `task` 当拍组合发 `init=1`、下拍收回 0（1 拍脉冲）；同时给 BRU(`br_init`)与 4 核(`core_init`)——**下一周期上升沿** BRU 清空收敛栈+调用栈+状态并 `bru_en=1111`，核心清空内部状态（寄存器组/掩码/系统状态/栈计数器/标志）；待落码 |
 | G10 | 读广播路由 / 同址读写 | ✅ **已定 2026-12-03**：读/写当前周期完成；同拍同址读写读**旧值**；读返回按**端口粒度地址路由**——每端口按自己读地址取回数据，地址相同的端口共享同一数据（广播） |
 | G11 | 调度器 3 读口仲裁 | ✅ **已定 2026-12-03**：调度器读口与 warp 读口、warp 间读**同一读策略**——按端口读地址路由，地址相同可广播；调度器只读不写，不参与写仲裁 |
-| G12 | 原子跨 warp | ATADD/ATSWAP/ATCAS 为 RMW 需独占，只对普通写仲裁、原子不在其中 ⇒ 跨 warp 同址原子丢序/丢失（**唯一未决的 G 项**，→H3/H7） |
+| G12 | 原子跨 warp | ✅ **本期不实现（2026-12-03）**：ATADD/ATSWAP/ATCAS 原子指令**先不考虑实现/不纳入本期范围**；全局内存控制器不处理原子仲裁，编译器本期也不应生成原子指令 |
 | G13 | 未用槽位 / 非整行 | ✅ **已定 2026-12-03**：block 数量由**编译器按 warp 内部线程预先算好**（`block_x=grid_x/线程x`、`block_y=grid_y/线程y` 整数除），列表即恰好铺满 warp → **实际不会出现未定义/非整行/空槽位**；约定该场景不在契约内 |
 
 ## H. 架构模块待补（审计 2026-12-02）
@@ -91,11 +91,11 @@
 |---|---|---|
 | H1 | GPU 顶层状态机（`docs/gpu_spec.md`） | **start/done 已定（G1）**：`start` 上升沿触发、`done` 寄存器输出（完成条件成立下沿置1、收到 start 下沿清0）；**剩**：idle/working 状态用内部寄存器、done 后回到 idle 等下一次 start（多 kernel 链在调度器内，GPU 顶层只做一次 start→done 交付） |
 | H2 | 核心 / BRU 任务复位 | ✅ **已定 2026-12-03（并入 G9）**：WCU 增 `core_init`（随 `br_init`）清 regfile/mask/status/stack_ctr，BRU 清收敛+调用栈；落 thread_core_spec §2.1 / bru_spec §2.1 |
-| H3 | 全局内存控制器完整端口表 | **端口数已定**（16rw+7read=4warp×(4rw+1read)+3read，global_mem_controller_spec §2）；读路由/读旧值已定（G10/G11）；**剩**：每端口信号组成（valid/addr/rw/be/wdata/rdata）+ **原子请求仲裁（G12）** |
+| H3 | 全局内存控制器完整端口表 | **端口数已定**（16rw+7read，§2）；**原子不实现（G12）无需 RMW 仲裁**；读路由/读旧值已定（G10/G11）；**剩**：每端口信号组成（valid/addr/rw/be/wdata/rdata） |
 | H4 | 内存芯片实际接口 | 控制器 23 端口 → 内存模块端口数/仲裁；`src/memory.rs` 目前仅单 `Memory` 需扩为多端口模型（**未拆线**，D2） |
 | H5 | 调度器发射细节（scheduler_spec §2.2/§3.3） | **task 脉冲（G7）、坐标→端口映射（G5）、空闲槽位=待机可派（G13）均已定**；剩读下一 kernel 的 6 寄存器/计数器复位节拍 |
 | H6 | 取指时序（warp_mem_if / memory_spec） | **已定（G8）：读/写/取指均当前时钟周期组合完成**；剩余相邻 block 切换拍在途读写是否丢弃待细说 |
-| H7 | C2 原子协议 / D4 SYNC | C1 读响应已定；**C2 原子：当前为单周期 RMW 临时语义，跨 warp 同址原子仲裁=G12 未定**；D4 SYNC 仍悬（阻塞/栅栏未定） |
+| H7 | SYNC / 原子（收口） | **SYNC 已定（2026-12-03，见 `docs/warp/sync_spec.md`）**：逻辑行为=warp 锁 PC/关使能/发 sync_req，全 warp 到齐则释放；**原子（G12/C2）本期不实现**；C1 读响应已定 |
 | H8 | F4 Mermaid 同步；F5 指令集来源 | 图未跟进（F4）；F5 已确认有意移除（`.xlsx` 不再保留，指令集以 `docs/指令集表.md` 为准） |
 
 ## 建议确认顺序（仅建议，由用户定）
@@ -103,11 +103,13 @@
 **已完成落码（2026-12-01）：** B8（`bru.rs` 末块全使能）、C1 栈机制（每核计数器；**PUSH/POP 已改为普通写/读，专用栈端口已移除**）、D1 同址 STR 仲裁（`system.rs`）。
 
 **待用户细说（决定后再写）：**
-1. **G12 原子跨 warp**（唯一未决 G 项）→ 连带 H3 端口表 / H7 C2 原子协议
-2. D2 全局内存控制器拆线（H4 内存多端口模型）
-3. D4 SYNC 语义
-4. F4 Mermaid 图同步（H8）；`tools/dump_xlsx.py` 清理（F5）
-5. E1–E3 项目级接口 / 运行方式 / 验收标准
+1. **D2 全局内存控制器拆线（H4 内存多端口模型）**；H3 每端口信号组成
+2. F4 Mermaid ・ F5 `dump_xlsx.py` 清理
+3. E1–E3 项目级接口 / 运行方式 / 验收标准
+
+**已定（2026-12-03）：** SYNC（`docs/warp/sync_spec.md`，逻辑行为待模拟）。
+
+**已暂缓（本期不实现）：** G12/C2 原子指令（ATADD/ATSWAP/ATCAS）；C3/G2 对齐处理。
 
 ## 变更记录
 
@@ -133,5 +135,8 @@
 - 2026-12-03：**G7 已定**——`task` 上升沿触发、1 拍脉冲；与 `start` 口径一致。
 - 2026-12-03：**G2 计数语义已定**——`block_x/block_y` 为 0 基最大坐标（维数=+1，`0,0`=1 block）；仅剩 `cfg_addr` 对齐由编译器保证。
 - 2026-12-03：**按已闭合 G 系反推刷新 D/H**——D1 读路由/读旧值已定、D5/D6 规格基本全定待落码、H1 start/done 已定、H3 端口数已定、H5 发射细节已解、H6 取指当前周期已定；未决收敛为 **G12(原子跨 warp)→H3/H7(C2)、D2/H4(全局控制器拆线)、D4(SYNC)、F4(Mermaid)、E1-3**。
+- 2026-12-03：**G12/C2 原子指令本期不实现**——ATADD/ATSWAP/ATCAS 弃置不在本期范围（编译器不应生成、控制器不处理 RMW）；从建议顺序移除。
+- 2026-12-03：**C3/G2 对齐处理不需要**——维持 16bit 单元 + 32bit 带 be；字节级/非对齐不做，编译器保证对齐（调度器读 3 连续 16bit 天然对齐）。
+- 2026-12-03：**D4/H7 新增 SYNC 规格**（`docs/warp/sync_spec.md`）——SYNC 为 warp 间栅栏：warp 内锁 PC+关使能+发 `sync_req`，所有 warp 到齐则 `sync_release` 解锁；**按用户要求只描述逻辑行为（代码模拟）不落具体电路**。
 - 2026-12-03：**G7 已定**——`task` 为上升沿触发、1 拍脉冲（调度器置 1 后下周期置 0）；WCU 待机收到上升沿进入工作，工作态不理会旧 task。
 - 2026-12-03：**G2 计数语义已定**——`block_x/block_y` 为 0 基最大坐标（维数=+1，`0,0`=1 个 block），处理机制不变；仅剩 `cfg_addr` 对齐/奇址行为（编译器保证对齐即无碍）。
