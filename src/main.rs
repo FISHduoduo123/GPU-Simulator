@@ -2,7 +2,6 @@
 //! 每周期打印 warp 级状态与每个核心的寄存器组。
 //!
 //! 用法：
-//!   gpu demo                 —— 运行内置示例程序
 //!   gpu run <程序文件> [最大周期]
 //!   gpu step <程序文件> [周期数] —— 逐周期推进，每周期打印一次
 //!
@@ -20,7 +19,6 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(|s| s.as_str()) {
         None | Some("-h") | Some("--help") => { print_help(); ExitCode::SUCCESS }
-        Some("demo") => run_asm(&demo_program(), None, 256, 0),
         Some("run") => run_file(&args[1..], false),
         Some("step") => run_file(&args[1..], true),
         Some("gpu") => run_gpu(&args[1..]),
@@ -220,80 +218,87 @@ fn run_gpu(args: &[String]) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// 打印 GPU 顶层内部状态：调度器（6 寄存器/光标）+ 每 warp（WCU/PC/BRU/每核）。
+/// 打印 GPU 顶层内部状态（与单 warp 演示一致的 ASCII 表格）：
+/// ① 调度器 ② 每 warp 汇总（WCU/PC/使能/BRU） ③ 每 warp×核心 寄存器组。
 fn print_gpu(g: &Gpu, o: &GpuOut) {
-    println!("===== cycle {}  running={}  done={} =====", o.cycle, o.running, o.done);
     let sd = &g.sched;
-    println!(
-        "[调度器] cfg=[code {:04X} next {:04X} block {}x{} grid {}x{}] 光标=({},{}) 载入={} 派完={}",
-        sd.cfg[0],
-        sd.cfg[1],
-        sd.cfg[2],
-        sd.cfg[3],
-        sd.cfg[4],
-        sd.cfg[5],
-        sd.nxt_x,
-        sd.nxt_y,
-        sd.cfg_loaded,
-        sd.all_dispatched
-    );
+
+    // ① 调度器 + 全局状态
+    let g_header: Vec<String> = ["cycle", "running", "done", "cfg.code", "cfg.next", "block", "grid", "光标", "载入", "派完"]
+        .iter().map(|s| s.to_string()).collect();
+    let g_rows: Vec<Vec<String>> = vec![vec![
+        format!("{}", o.cycle),
+        format!("{}", o.running),
+        format!("{}", o.done),
+        format!("0x{:04X}", sd.cfg[0]),
+        format!("0x{:04X}", sd.cfg[1]),
+        format!("{}x{}", sd.cfg[2], sd.cfg[3]),
+        format!("{}x{}", sd.cfg[4], sd.cfg[5]),
+        format!("({},{})", sd.nxt_x, sd.nxt_y),
+        format!("{}", sd.cfg_loaded),
+        format!("{}", sd.all_dispatched),
+    ]];
+    let g_right: Vec<bool> = vec![true, true, true, true, true, false, false, false, true, true];
+
+    // ② 每 warp 汇总
+    let w_header: Vec<String> = ["warp", "WCU", "task_addr", "coord", "mem_en", "pc", "en", "freeze", "sync", "BRU", "conv", "call"]
+        .iter().map(|s| s.to_string()).collect();
+    let mut w_rows: Vec<Vec<String>> = Vec::with_capacity(4);
     for k in 0..4 {
         let w = &g.warps[k];
-        let en: String = w
-            .en
-            .iter()
-            .map(|&e| if e { "ON" } else { "--" })
-            .collect::<Vec<_>>()
-            .join(" ");
-        println!(
-            "[warp {}] wcu={:?} task_addr={:04X} coord=({},{})({},{}) mem_en={} pc={:04X} en=[{}] freeze={} sync={}",
-            k,
-            w.wcu.state,
-            w.wcu.task_addr,
-            w.wcu.block_x,
-            w.wcu.block_y,
-            w.wcu.grid_x,
-            w.wcu.grid_y,
-            w.wcu.mem_en,
-            w.pc,
-            en,
-            w.freeze,
-            w.sync_req
-        );
-        let b = &w.bru;
-        let conv: String = b
-            .conv_stack
-            .iter()
+        let en = (0..4).map(|i| if w.en[i] { "ON" } else { "--" }).collect::<Vec<_>>().join(" ");
+        let conv = w.bru.conv_stack.iter()
             .map(|e| format!("p{} m{:X}@{:04X}", e.path, e.mask4, e.ret_addr))
-            .collect::<Vec<_>>()
-            .join(" ");
-        let call: String = b.call_stack.iter().map(|a| format!("{:04X}", a)).collect::<Vec<_>>().join(" ");
-        println!(
-            "       BRU state={}({}) en=[{}] conv=[{}] call=[{}]",
-            bru_state_name(b.state),
-            b.state,
-            (0..4)
-                .map(|i| if b.en[i] { "ON" } else { "--" })
-                .collect::<Vec<_>>()
-                .join(" "),
+            .collect::<Vec<_>>().join(", ");
+        let call = w.bru.call_stack.iter().map(|a| format!("0x{:04X}", a)).collect::<Vec<_>>().join(", ");
+        w_rows.push(vec![
+            format!("{k}"),
+            format!("{:?}", w.wcu.state),
+            format!("0x{:04X}", w.wcu.task_addr),
+            format!("({},{})({},{})", w.wcu.block_x, w.wcu.block_y, w.wcu.grid_x, w.wcu.grid_y),
+            format!("{}", w.wcu.mem_en),
+            format!("0x{:04X}", w.pc),
+            en,
+            format!("{}", w.freeze),
+            format!("{}", w.sync_req),
+            format!("{}({})", bru_state_name(w.bru.state), w.bru.state),
             if conv.is_empty() { "-".to_string() } else { conv },
-            if call.is_empty() { "-".to_string() } else { call }
-        );
+            if call.is_empty() { "-".to_string() } else { call },
+        ]);
+    }
+    let w_right: Vec<bool> = vec![true, true, true, false, true, true, false, true, true, false, false, false];
+
+    // ③ 每 warp×核心：stt/mask/flags/ctr + r0..r15
+    let mut r_header: Vec<String> =
+        ["w", "c", "stt", "mask", "flags", "ctr"].iter().map(|s| s.to_string()).collect();
+    r_header.extend((0..16).map(|i| format!("r{i}")));
+    let mut r_rows: Vec<Vec<String>> = Vec::with_capacity(16);
+    for wi in 0..4 {
+        let warp = &g.warps[wi];
         for c in 0..4 {
-            let p = &w.cores[c];
+            let p = &warp.cores[c];
             let regs = p.rf.snapshot();
-            println!(
-                "   [c{}] stt={} mask={} flags={:04X} ctr={:04X} | r0-7 {:?} | r8-15 {:?}",
-                c,
-                status_name(p.status),
-                p.mask_port() as u8,
-                p.flags_port() & 0xFFFF,
-                p.stack_ctr,
-                &regs[0..8],
-                &regs[8..16]
-            );
+            let mut row: Vec<String> = vec![
+                format!("{wi}"),
+                format!("{c}"),
+                format!("{}", status_name(p.status)),
+                format!("{:X}", p.mask_port() as u8),
+                format!("0x{:04X}", p.flags_port() & 0xFFFF),
+                format!("0x{:04X}", p.stack_ctr),
+            ];
+            row.extend(regs.iter().map(|v| format!("{v:04X}")));
+            r_rows.push(row);
         }
     }
+    let r_right: Vec<bool> = std::iter::repeat(false).take(6)
+        .chain(std::iter::repeat(true).take(16)).collect();
+
+    let target = table_total(&g_header, &g_rows)
+        .max(table_total(&w_header, &w_rows))
+        .max(table_total(&r_header, &r_rows));
+    table_print(&g_header, &g_rows, &g_right, target);
+    table_print(&w_header, &w_rows, &w_right, target);
+    table_print(&r_header, &r_rows, &r_right, target);
     println!();
 }
 
@@ -646,17 +651,3 @@ pub fn asm(line: &str) -> Option<u32> {
     }
 }
 
-/// 内置示例程序：加载/搬移/整数加/访存/跳转/停机（演示寄存器状态）。
-fn demo_program() -> Vec<u32> {
-    vec![
-        enc_ldi(1, 8),                          // idx0: r1 = 8          （地址 0）
-        enc_ldi(2, 5),                          // idx1: r2 = 5          （地址 2）
-        enc(op::MOV, &[3, 2, 0, 0, 0]),         // idx2: r3 = r2         （地址 4）
-        enc(op::ALU, &[4, 2, 3, 0, 0x0]),       // idx3: r4 = r2 + r3    （地址 6）
-        enc(op::MEM, &[0, 2, 1, 0, 0b0000]),    // idx4: mem[r1] = r2    （地址 8）
-        enc(op::MEM, &[5, 0, 1, 0, 0b0001]),    // idx5: r5 = mem[r1]    （地址 A）
-        branch(op::BRA as u32, 0x10, 0),        // idx6: BRA 0x10        （地址 C）
-        enc(op::NOP, &[]),                      // idx7: NOP             （地址 E）
-        (op::HLT as u32) << 20,                 // idx8: HLT             （地址 0x10）
-    ]
-}

@@ -14,13 +14,12 @@
 - 4-thread（2×2）SIMT warp：锁步取指、栈式分支收敛、独立调用栈。
 - FP16（IEEE 754 half）浮点：HADD/HSUB/HMUL/HRECIP/HFMA/HMAX/HMIN/HCVT。
 - 全局块调度：block 按行发派到多 warp 槽位；kernel 链表（`cfg1`）链式推进。
-- 多种运行模式：内置示例（`demo`）、连续运行（`run`）、交互单步（`step`，含 `s/m/q`）、GPU 设备内览（`gpu`）。
+- 多种运行模式：连续运行（`run`）、交互单步（`step`，含 `s/m/q`）、GPU 设备内览（`gpu`）。
 
 ## 快速上手
 
 ```bash
 cargo build
-cargo run --bin gpu -- demo
 cargo run --bin gpu -- run <程序文件> [最大周期]
 cargo run --bin gpu -- step <程序文件> [周期数]
 cargo run --bin gpu -- gpu <最大周期>
