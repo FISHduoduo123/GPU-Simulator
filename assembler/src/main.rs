@@ -114,6 +114,9 @@ pub struct Program {
     /// 全局静态数据区（`.DATA` 段）。
     pub data: Vec<DataItem>,
     pub kernels: Vec<Kernel>,
+    /// 无宿主的“裸标签”别名：映射到与主标签同一地址。
+    /// 形式：`别名 -> 主标签名`（`layout` 解析为同地址）。
+    pub aliases: Vec<(String, String)>,
 }
 
 /// `.DATA` 段中的一个数据声明（符号定义或 `.space`）。
@@ -1982,6 +1985,25 @@ mod tests_encode {
 // - 指令助记符操作数空格分隔（无逗号）；行尾可选 H 整数字段。
 // - 操作数为原始 token 串，具体编码在 `encode` 阶段逐条解析。
 
+/// 取本项主标签：行自带标签优先，否则取最早的挂起裸标签；其余挂起标签登记为别名（与主标签同地址）。
+fn take_pending(
+    pending: &mut Vec<String>,
+    own: Option<String>,
+    aliases: &mut Vec<(String, String)>,
+) -> Option<String> {
+    let label = own.or_else(|| pending.first().cloned());
+    if let Some(l) = &label {
+        for p in pending.drain(..) {
+            if &p != l {
+                aliases.push((p, l.clone()));
+            }
+        }
+        return Some(l.clone());
+    }
+    pending.clear();
+    None
+}
+
 /// 解析预处理后的行序列（带源码位置）为 AST。
 pub fn parse(lines: &[SourceLine]) -> Result<Program> {
     let mut data: Vec<DataItem> = Vec::new();
@@ -1989,7 +2011,8 @@ pub fn parse(lines: &[SourceLine]) -> Result<Program> {
     let mut in_data = false;
     let mut in_config = false;
     let mut cur: Option<Kernel> = None;
-    let mut pending_label: Option<String> = None;
+    let mut pending_labels: Vec<String> = Vec::new();
+    let mut aliases: Vec<(String, String)> = Vec::new();
 
     let flush_kernel = |cur: &mut Option<Kernel>, kernels: &mut Vec<Kernel>| {
         if let Some(k) = cur.take() {
@@ -2062,12 +2085,12 @@ pub fn parse(lines: &[SourceLine]) -> Result<Program> {
             match toks.len() {
                 1 => {
                     // 纯标签行（如 `name:`），挂到当前上下文
-                    pending_label = Some(label);
+                    pending_labels.push(label);
                     continue;
                 }
                 2 if toks[1] == ":" => {
                     // `name :` 形式且仅声明
-                    pending_label = Some(label);
+                    pending_labels.push(label);
                     continue;
                 }
                 _ => {
@@ -2083,7 +2106,11 @@ pub fn parse(lines: &[SourceLine]) -> Result<Program> {
                     if directive == ".half" {
                         let vals = parse_half_values(&rest.join(" "), line)?;
                         let item = DataItem {
-                            label: pending_label.take().or(Some(label.clone())),
+                            label: take_pending(
+                                &mut pending_labels,
+                                Some(label.clone()),
+                                &mut aliases,
+                            ),
                             kind: DataKind::Half(vals),
                             line,
                         };
@@ -2097,7 +2124,11 @@ pub fn parse(lines: &[SourceLine]) -> Result<Program> {
                     } else if directive == ".space" {
                         let n = parse_space_count(&rest.join(" "), line)?;
                         let item = DataItem {
-                            label: pending_label.take().or(Some(label.clone())),
+                            label: take_pending(
+                                &mut pending_labels,
+                                Some(label.clone()),
+                                &mut aliases,
+                            ),
                             kind: DataKind::Space(n),
                             line,
                         };
@@ -2124,7 +2155,7 @@ pub fn parse(lines: &[SourceLine]) -> Result<Program> {
                         });
                         in_data = false;
                         in_config = false;
-                        pending_label = None;
+                        pending_labels.clear();
                         continue;
                     }
                     return Err(AsmError::at(line, format!("无法识别的声明: {text}")));
@@ -2136,7 +2167,7 @@ pub fn parse(lines: &[SourceLine]) -> Result<Program> {
         if first == ".half" {
             let vals = parse_half_values(text[6..].trim(), line)?;
             let item = DataItem {
-                label: pending_label.take(),
+                label: take_pending(&mut pending_labels, None, &mut aliases),
                 kind: DataKind::Half(vals),
                 line,
             };
@@ -2151,7 +2182,7 @@ pub fn parse(lines: &[SourceLine]) -> Result<Program> {
         if first == ".space" {
             let n = parse_space_count(text[7..].trim(), line)?;
             let item = DataItem {
-                label: pending_label.take(),
+                label: take_pending(&mut pending_labels, None, &mut aliases),
                 kind: DataKind::Space(n),
                 line,
             };
@@ -2167,7 +2198,7 @@ pub fn parse(lines: &[SourceLine]) -> Result<Program> {
             flush_kernel(&mut cur, &mut kernels);
             in_data = true;
             in_config = false;
-            pending_label = None;
+            pending_labels.clear();
             continue;
         }
         if first == ".kernel" {
@@ -2185,7 +2216,7 @@ pub fn parse(lines: &[SourceLine]) -> Result<Program> {
             });
             in_data = false;
             in_config = false;
-            pending_label = None;
+            pending_labels.clear();
             continue;
         }
 
@@ -2197,12 +2228,9 @@ pub fn parse(lines: &[SourceLine]) -> Result<Program> {
         }
 
         // 指令：首 token 为助记符（可能前有标签，标签已在上面处理）。
-        // 若存在 pending_label，把它作为该指令的标签。
-        let (label_from, rest_tokens) = if let Some(l) = pending_label.take() {
-            (Some(l), toks)
-        } else {
-            (None, toks)
-        };
+        // 若存在 pending_labels，取首个作为该指令的标签，其余登记为别名（与指令同地址）。
+        let label_from = take_pending(&mut pending_labels, None, &mut aliases);
+        let rest_tokens = toks;
 
         // 指令必须出现在 .kernel 内
         if cur.is_none() {
@@ -2230,11 +2258,15 @@ pub fn parse(lines: &[SourceLine]) -> Result<Program> {
     // 收尾
     flush_kernel(&mut cur, &mut kernels);
     // 末尾残留标签没有宿主（如文件末尾裸标签且无后续指令/数据）
-    if pending_label.is_some() {
+    if !pending_labels.is_empty() {
         // 允许：挂到第一节或忽略。此处忽略静默即可（不加指令的数据标签无意义）。
     }
 
-    Ok(Program { data, kernels })
+    Ok(Program {
+        data,
+        kernels,
+        aliases,
+    })
 }
 
 /// 尝试从行 token 中检测“标签：”形式。
@@ -2591,6 +2623,32 @@ pub fn layout(
         kernel_locals.push(local);
     }
 
+    // 3) 解析别名：裸标签（无宿主项）指向别名主标签，同地址。
+    //    主标签在全局表 → 别名也进全局表；主标签在某 kernel 局部表 → 别名进同一局部表。
+    for (alias, target) in &prog.aliases {
+        if symbols.contains_key(target) {
+            let a = symbols[target];
+            insert_symbol(&mut symbols, alias, a, 0)
+                .map_err(|e| AsmError::at(0, format!("别名 {alias}: {}", e.msg)))?;
+            continue;
+        }
+        let mut hit = false;
+        for local in kernel_locals.iter_mut() {
+            if let Some(&a) = local.get(target) {
+                insert_symbol(local, alias, a, 0)
+                    .map_err(|e| AsmError::at(0, format!("别名 {alias}: {}", e.msg)))?;
+                hit = true;
+                break;
+            }
+        }
+        if !hit {
+            return Err(AsmError::at(
+                0,
+                format!("别名 {alias} 指向未定义符号: {target}"),
+            ));
+        }
+    }
+
     Ok((symbols, kernel_locals, instr_addrs, kernel_bases))
 }
 
@@ -2648,6 +2706,7 @@ mod tests_layout {
                     line: 4,
                 },
             ],
+            aliases: vec![],
             kernels: vec![Kernel {
                 name: "k".into(),
                 line: 6,
@@ -2691,6 +2750,7 @@ mod tests_layout {
                 kind: DataKind::Half(vec![1, 2]),
                 line: 1,
             }],
+            aliases: vec![],
             kernels: vec![Kernel {
                 name: "k".into(),
                 line: 3,
@@ -3272,7 +3332,6 @@ pub fn compile(source: &str, base_dir: &Path) -> Result<Artifact> {
     let (table, program_lines) = collect(&lines)?;
     let expansion = expand(&table, &program_lines)?;
     let expanded = &expansion.lines;
-
     let program = parse(expanded)?;
 
     // 布局：数据 + 指令地址，建立符号表（全局 + 各 kernel 局部静态符号表）+ 每 kernel 启动列表基址
