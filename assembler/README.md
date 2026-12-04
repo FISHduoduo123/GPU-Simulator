@@ -45,6 +45,7 @@ python py/assembler.py examples/macro_test.asm target/m.hex     # 宏系统
 - **行注释**：`//` 到行尾（预处理剥除，保留空行占位以维持行号）。
 - **空白**：空格 / 制表符分隔 token；多余空白折叠。
 - **数字**：十进制、`0x` 十六进制、`0b` 二进制，可带前导 `-`；按目标位宽校验（LDI imm 16bit；H 字段 4bit；访存偏移 4bit；分支地址 16bit）。
+- **小数（浮点立即数）**：可写 `1.5`、`-2.25` 这样的十进制小数。在 **LDI 立即数** 与 **`.half` 数据值** 中自动转换为 **IEEE 754 半精度（binary16）16bit 位模式**（round-to-nearest-even）；超出 FP16 可表示范围（约 ±65504）或得 NaN/Inf 时报错并带行号。表达式混有小数时整体按 f64 计算，最终再转 FP16，如 `(1.5 + 2) * 2`。其它只接受整数的位置（`.space` 数量、H 字段、访存偏移、`.CONFIG` 数值等）遇到小数会报「此处需要整数」。
 - **表达式**：`+ - * /`、括号、一元负号、上述数字前缀。
 - **标识符**：字母 / 数字 / 下划线，首字符须字母或下划线，无长度上限。
 
@@ -147,7 +148,7 @@ DONE
 |---|---|---|
 | `NOP` `SYNC` `HLT` `DONE` `RET` | 0 | RET 编码 f5=1 |
 | `MOV` | 2 或 3 | `MOV d s type`；或 `MOV d s`（s 为寄存器→寄存器⇔寄存器，type=0）；或 `MOV d type`（s 非寄存器→读特殊寄存器，src=0） |
-| `LDI d imm16` | 2 | 立即数 16bit，占 f2..f5 |
+| `LDI d imm16` | 2 | 立即数 16bit，占 f2..f5；可写小数（自动转 FP16 位模式） |
 | `SEL d a b cond` | 4 | cond 为 4bit 整数 |
 | `ADD SUB CMP MUL XOR XNOR AND NAND OR NOR NOT` | 3 | `d a b`，三者皆寄存器，func=H |
 | `SHL SHR` | 3 | `d src 移位量寄存器`（移位量来自寄存器） |

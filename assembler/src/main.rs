@@ -203,11 +203,81 @@ impl fmt::Display for Instr {
 // ==================== 模块: expr ====================
 // 算术表达式求值：整数常量表达式。
 //
-// 支持：十进制 / `0x`十六进制 / `0b`二进制 字面量、一元 `-`、四则运算 `+ - * /`、
-// 括号、空白。结果按 i64 计算，最后校验 16bit 范围（-32768..=65535 或按位宽截断由调用方决定）。
+// 支持：十进制 / `0x`十六进制 / `0b`二进制 字面量、小数（`.`）、一元 `-`、四则运算
+// `+ - * /`、括号、空白。**纯整数表达式按 i64 计算**；**任一操作数是小数则按 f64 计算**。
+// 需要 FP16 的位置（LDI 立即数、`.half` 数据值）由调用方把小数结果转换成半精度位模式。
 
-/// 词法/语法：递归下降表达式解析。
+/// 表达式求值结果：整数或小数。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Num {
+    Int(i64),
+    Float(f64),
+}
+
+impl Num {
+    fn as_f64(self) -> f64 {
+        match self {
+            Num::Int(v) => v as f64,
+            Num::Float(f) => f,
+        }
+    }
+}
+
+fn num_add(a: Num, b: Num, line: usize) -> Result<Num> {
+    match (a, b) {
+        (Num::Int(x), Num::Int(y)) => x
+            .checked_add(y)
+            .map(Num::Int)
+            .ok_or_else(|| AsmError::at(line, "表达式上溢（i64）".to_string())),
+        _ => Ok(Num::Float(a.as_f64() + b.as_f64())),
+    }
+}
+
+fn num_sub(a: Num, b: Num, line: usize) -> Result<Num> {
+    match (a, b) {
+        (Num::Int(x), Num::Int(y)) => x
+            .checked_sub(y)
+            .map(Num::Int)
+            .ok_or_else(|| AsmError::at(line, "表达式下溢（i64）".to_string())),
+        _ => Ok(Num::Float(a.as_f64() - b.as_f64())),
+    }
+}
+
+fn num_mul(a: Num, b: Num, line: usize) -> Result<Num> {
+    match (a, b) {
+        (Num::Int(x), Num::Int(y)) => x
+            .checked_mul(y)
+            .map(Num::Int)
+            .ok_or_else(|| AsmError::at(line, "表达式上溢（i64）".to_string())),
+        _ => Ok(Num::Float(a.as_f64() * b.as_f64())),
+    }
+}
+
+fn num_div(a: Num, b: Num, line: usize) -> Result<Num> {
+    match (a, b) {
+        (Num::Int(x), Num::Int(y)) => {
+            if y == 0 {
+                return Err(AsmError::at(line, "除以零".to_string()));
+            }
+            Ok(Num::Int(x / y))
+        }
+        _ => Ok(Num::Float(a.as_f64() / b.as_f64())),
+    }
+}
+
+/// 词法/语法：递归下降表达式解析，要求结果**必须是整数**（不接受小数）。
 pub fn eval(src: &str, line: usize) -> Result<i64> {
+    match eval_num(src, line)? {
+        Num::Int(v) => Ok(v),
+        Num::Float(f) => Err(AsmError::at(
+            line,
+            format!("此处需要整数，不能是小数: {src}（值为 {f}）"),
+        )),
+    }
+}
+
+/// 词法/语法：递归下降表达式解析，允许整数或小数结果。
+pub fn eval_num(src: &str, line: usize) -> Result<Num> {
     let mut p = Parser {
         chars: src.chars().collect(),
         pos: 0,
@@ -219,6 +289,50 @@ pub fn eval(src: &str, line: usize) -> Result<i64> {
         return Err(AsmError::at(line, format!("表达式含多余字符: {}", src)));
     }
     Ok(v)
+}
+
+/// 小数 → IEEE 754 半精度（binary16）位模式，round-to-nearest-even。
+/// 超过 FP16 可表示范围、或得 NaN/Inf 时返回错误。
+pub fn f64_to_f16_bits(value: f64, line: usize) -> Result<u16> {
+    if value.is_nan() {
+        return Err(AsmError::at(line, "小数无法转换为 FP16：NaN".to_string()));
+    }
+    let sign: u16 = if value.is_sign_negative() { 0x8000 } else { 0 };
+    let a = value.abs();
+    if a == 0.0 {
+        return Ok(sign);
+    }
+    // 65520 是 round-to-nearest 下舍入到无穷大的临界点
+    if a >= 65520.0 || a.is_infinite() {
+        return Err(AsmError::at(
+            line,
+            format!("小数 {value} 超出 FP16 可表示范围"),
+        ));
+    }
+    // 次正规：|v| < 2^-14，步长 2^-24
+    if a < 6.103515625e-05 {
+        let m = (a / 5.960464477539063e-08).round_ties_even() as u32;
+        if m >= 1024 {
+            return Ok(sign | 0x0400); // 进位到最小正规数
+        }
+        return Ok(sign | m as u16);
+    }
+    // 正规数
+    let e: i32 = a.log2().floor() as i32;
+    let mut exp_field = e + 15;
+    let mant_f = (a / 2f64.powi(e) - 1.0) * 1024.0;
+    let mut mant = mant_f.round_ties_even() as i32;
+    if mant == 1024 {
+        mant = 0;
+        exp_field += 1;
+    }
+    if !(1..=30).contains(&exp_field) {
+        return Err(AsmError::at(
+            line,
+            format!("小数 {value} 超出 FP16 可表示范围"),
+        ));
+    }
+    Ok(sign | ((exp_field as u16) << 10) | mant as u16)
 }
 
 struct Parser {
@@ -236,7 +350,7 @@ impl Parser {
             self.pos += 1;
         }
     }
-    fn parse_expr(&mut self) -> Result<i64> {
+    fn parse_expr(&mut self) -> Result<Num> {
         let mut lhs = self.parse_term()?;
         loop {
             self.skip_ws();
@@ -244,23 +358,19 @@ impl Parser {
                 Some('+') => {
                     self.pos += 1;
                     let rhs = self.parse_term()?;
-                    lhs = lhs
-                        .checked_add(rhs)
-                        .ok_or_else(|| AsmError::at(self.line, "表达式上溢（i64）".to_string()))?;
+                    lhs = num_add(lhs, rhs, self.line)?;
                 }
                 Some('-') => {
                     self.pos += 1;
                     let rhs = self.parse_term()?;
-                    lhs = lhs
-                        .checked_sub(rhs)
-                        .ok_or_else(|| AsmError::at(self.line, "表达式下溢（i64）".to_string()))?;
+                    lhs = num_sub(lhs, rhs, self.line)?;
                 }
                 _ => break,
             }
         }
         Ok(lhs)
     }
-    fn parse_term(&mut self) -> Result<i64> {
+    fn parse_term(&mut self) -> Result<Num> {
         let mut lhs = self.parse_factor()?;
         loop {
             self.skip_ws();
@@ -268,32 +378,31 @@ impl Parser {
                 Some('*') => {
                     self.pos += 1;
                     let rhs = self.parse_factor()?;
-                    lhs = lhs
-                        .checked_mul(rhs)
-                        .ok_or_else(|| AsmError::at(self.line, "表达式上溢（i64）".to_string()))?;
+                    lhs = num_mul(lhs, rhs, self.line)?;
                 }
                 Some('/') => {
                     self.pos += 1;
                     let rhs = self.parse_factor()?;
-                    if rhs == 0 {
-                        return Err(AsmError::at(self.line, "除以零".to_string()));
-                    }
-                    lhs /= rhs;
+                    lhs = num_div(lhs, rhs, self.line)?;
                 }
                 _ => break,
             }
         }
         Ok(lhs)
     }
-    fn parse_factor(&mut self) -> Result<i64> {
+    fn parse_factor(&mut self) -> Result<Num> {
         self.skip_ws();
         // 一元负号
         if self.peek() == Some('-') {
             self.pos += 1;
             let v = self.parse_factor()?;
-            return v
-                .checked_neg()
-                .ok_or_else(|| AsmError::at(self.line, "取负溢出".to_string()));
+            return match v {
+                Num::Int(x) => x
+                    .checked_neg()
+                    .map(Num::Int)
+                    .ok_or_else(|| AsmError::at(self.line, "取负溢出".to_string())),
+                Num::Float(f) => Ok(Num::Float(-f)),
+            };
         }
         if self.peek() == Some('(') {
             self.pos += 1;
@@ -307,13 +416,19 @@ impl Parser {
         }
         self.parse_number()
     }
-    fn parse_number(&mut self) -> Result<i64> {
+    fn parse_number(&mut self) -> Result<Num> {
         self.skip_ws();
         let start = self.pos;
-        // 收集连续的 alphanumeric（用于识别 0x / 0b / 十进制）
+        // 收集连续的数字字符（字母数字 + 单个小数点，用于识别 0x / 0b / 十进制整数 / 小数）
         let mut s = String::new();
+        let mut seen_dot = false;
         while let Some(c) = self.peek() {
             if c.is_ascii_alphanumeric() {
+                s.push(c);
+                self.pos += 1;
+            } else if c == '.' && !seen_dot && !s.starts_with("0x") && !s.starts_with("0X") {
+                // 小数点只允许出现一次，且十六进制里不作为小数
+                seen_dot = true;
                 s.push(c);
                 self.pos += 1;
             } else {
@@ -326,6 +441,16 @@ impl Parser {
                 self.line,
                 format!("无法解析数字（遇到 '{c}'）"),
             ));
+        }
+        // 小数（十进制）：含 '.'，用 f64 解析
+        if seen_dot {
+            let v: f64 = s
+                .parse()
+                .map_err(|e| AsmError::at(self.line, format!("数字字面量无效: {s} ({e})")))?;
+            if !v.is_finite() {
+                return Err(AsmError::at(self.line, format!("数字字面量无效: {s}")));
+            }
+            return Ok(Num::Float(v));
         }
         let (radix, digits): (u32, &str) =
             if let Some(rest) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
@@ -341,7 +466,7 @@ impl Parser {
         }
         let v = i64::from_str_radix(digits, radix)
             .map_err(|e| AsmError::at(self.line, format!("数字字面量无效: {s} ({e})")))?;
-        Ok(v)
+        Ok(Num::Int(v))
     }
 }
 
@@ -357,6 +482,42 @@ mod tests_expr {
         assert_eq!(eval("0b101", 1).unwrap(), 5);
         assert_eq!(eval("-5", 1).unwrap(), -5);
         assert_eq!(eval("10/4", 1).unwrap(), 2);
+    }
+
+    #[test]
+    fn decimals_eval_to_float() {
+        assert_eq!(eval_num("1.5", 1).unwrap(), Num::Float(1.5));
+        assert_eq!(eval_num("3.25 + 0.75", 1).unwrap(), Num::Float(4.0));
+        assert_eq!(eval_num("(1.5 + 2) * 2", 1).unwrap(), Num::Float(7.0));
+        assert_eq!(eval_num("1.5 * 2", 1).unwrap(), Num::Float(3.0));
+        assert_eq!(eval_num("-1.5", 1).unwrap(), Num::Float(-1.5));
+        // 混算推进为 f64
+        assert_eq!(eval_num("1 + 0.5", 1).unwrap(), Num::Float(1.5));
+    }
+
+    #[test]
+    fn integer_expression_still_integer() {
+        assert_eq!(eval_num("4*2", 1).unwrap(), Num::Int(8));
+        // 纯整数上下文遇到小数应报错
+        assert!(eval("1.5", 1).is_err());
+    }
+
+    #[test]
+    fn f16_conversion_rne() {
+        // 标准值
+        assert_eq!(f64_to_f16_bits(0.0, 1).unwrap(), 0x0000);
+        assert_eq!(f64_to_f16_bits(1.0, 1).unwrap(), 0x3C00);
+        assert_eq!(f64_to_f16_bits(1.5, 1).unwrap(), 0x3E00);
+        assert_eq!(f64_to_f16_bits(-1.5, 1).unwrap(), 0xBE00);
+        assert_eq!(f64_to_f16_bits(-0.0, 1).unwrap(), 0x8000);
+        assert_eq!(f64_to_f16_bits(65504.0, 1).unwrap(), 0x7BFF);
+        // 次正规
+        assert_eq!(f64_to_f16_bits(5.960464477539063e-08, 1).unwrap(), 0x0001);
+        assert_eq!(f64_to_f16_bits(6.103515625e-05, 1).unwrap(), 0x0400);
+        // 溢出
+        assert!(f64_to_f16_bits(65520.0, 1).is_err());
+        assert!(f64_to_f16_bits(f64::NAN, 1).is_err());
+        assert!(f64_to_f16_bits(f64::INFINITY, 1).is_err());
     }
 }
 // ==================== 模块: preprocess ====================
@@ -1364,8 +1525,6 @@ pub fn encode_instr(instr: &Instr, symbols: &HashMap<String, u16>) -> Result<u32
 
     // 通用操作数取值辅助
     let reg = |tok: &str| parse_reg(tok, line);
-    let val = |tok: &str| resolve_value(tok, symbols, line);
-
     match m {
         "NOP" => Ok(build(0x0, 0, 0, 0, 0, 0)),
 
@@ -1405,13 +1564,7 @@ pub fn encode_instr(instr: &Instr, symbols: &HashMap<String, u16>) -> Result<u32
         // LDI dest imm16
         "LDI" => {
             require(op, 2, "LDI 需要 2 个操作数: 目的 立即数", line)?;
-            let imm = val(&op[1])?;
-            if imm > 0xFFFF {
-                return Err(AsmError::at(
-                    line,
-                    format!("LDI 立即数超出 16bit: {}", op[1]),
-                ));
-            }
+            let imm = resolve_imm16(&op[1], symbols, line)?;
             Ok(build(
                 0x2,
                 reg(&op[0])?,
@@ -1593,6 +1746,26 @@ fn resolve_value(tok: &str, symbols: &HashMap<String, u16>, line: usize) -> Resu
     Ok(v as u32)
 }
 
+/// 16bit 立即数：符号、整数表达式，或小数（自动转成 FP16 位模式）。
+fn resolve_imm16(tok: &str, symbols: &HashMap<String, u16>, line: usize) -> Result<u32> {
+    let t = tok.trim();
+    if let Some(v) = symbols.get(t) {
+        return Ok(*v as u32);
+    }
+    match eval_num(t, line)? {
+        Num::Int(v) => {
+            if v < 0 {
+                return Err(AsmError::at(line, format!("立即数不能为负: {tok}")));
+            }
+            if v > 0xFFFF {
+                return Err(AsmError::at(line, format!("LDI 立即数超出 16bit: {tok}")));
+            }
+            Ok(v as u32)
+        }
+        Num::Float(f) => Ok(f64_to_f16_bits(f, line)? as u32),
+    }
+}
+
 /// 分支/CALL 16bit 地址：可为目标标签名（符号表）或数值表达式。
 fn branch_addr(tok: &str, symbols: &HashMap<String, u16>, line: usize) -> Result<u16> {
     if let Some(v) = symbols.get(tok.trim()) {
@@ -1748,6 +1921,11 @@ mod tests_encode {
         assert_eq!(
             encode_instr(&ins("LDI", &["r1", "0x1234"]), &syms()).unwrap(),
             0x0021_1234
+        );
+        // LDI r1 1.5 → 1.5 的 FP16 位模式 0x3E00
+        assert_eq!(
+            encode_instr(&ins("LDI", &["r1", "1.5"]), &syms()).unwrap(),
+            0x0021_3E00
         );
         // DONE
         assert_eq!(encode_instr(&ins("DONE", &[]), &syms()).unwrap(), 0xE0_0000);
@@ -2076,15 +2254,18 @@ fn scan_label(toks: &[&str], first: &str) -> Option<String> {
     None
 }
 
-/// 解析 `.half v1, v2, …` — 值之间用逗号**或**空格分隔均可，
-/// 每个为表达式。
+/// 解析 `.half v1, v2, …` — 值之间用逗号**或**空格分隔均可，每个为表达式。
+/// 整数按 16bit 原值存储；小数自动转换为 FP16 位模式后存储。
 fn parse_half_values(s: &str, line: usize) -> Result<Vec<i64>> {
     if s.trim().is_empty() {
         return Err(AsmError::at(line, ".half 缺少数值"));
     }
     s.split(',')
         .flat_map(|part| part.split_whitespace())
-        .map(|tok| eval(tok, line))
+        .map(|tok| match eval_num(tok, line)? {
+            Num::Int(v) => Ok(v),
+            Num::Float(f) => Ok(f64_to_f16_bits(f, line)? as i64),
+        })
         .collect()
 }
 
@@ -2241,6 +2422,18 @@ mod tests_parse {
         }
         if let DataKind::Half(v) = &p.data[2].kind {
             assert_eq!(*v, vec![8, 9, 10]);
+        } else {
+            panic!("expected Half");
+        }
+    }
+
+    #[test]
+    fn half_values_accept_decimals() {
+        // 小数自动转为 FP16 位模式：1.5 → 0x3E00，-1.5 → 0xBE00，整数保持原值
+        let lines = lines_of(vec![".DATA", "a: .half 1, 1.5, -1.5, 0.5"]);
+        let p = parse(&lines).unwrap();
+        if let DataKind::Half(v) = &p.data[0].kind {
+            assert_eq!(*v, vec![1, 0x3E00, 0xBE00, 0x3800]);
         } else {
             panic!("expected Half");
         }

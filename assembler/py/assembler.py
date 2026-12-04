@@ -14,6 +14,7 @@
 单条指令 24bit 编码、.hex 文本输出、编译成功时向 stdout 打印四段诊断报告。
 """
 
+import math
 import os
 import sys
 
@@ -198,11 +199,43 @@ class Program:
 
 
 # ==================== 模块: expr ====================
-# 算术表达式求值：十进制 / 0x / 0b、一元负号、四则、括号、空白。
-# 结果按 int（对应 Rust i64，做溢出检查）。
+# 算术表达式求值：十进制 / 0x / 0b / 小数、一元负号、四则、括号、空白。
+# 纯整数表达式按 int 计算（对应 Rust i64，做溢出检查）；
+# 任一操作数是小数则按 float（对应 Rust f64）计算。
+# 需要 FP16 的位置（LDI 立即数、`.half` 数据值）由调用方把小数结果转成半精度位模式。
 
 I64_MIN = -(2 ** 63)
 I64_MAX = 2 ** 63 - 1
+
+
+def is_float(v):
+    return isinstance(v, float)
+
+
+def num_add(a, b, line):
+    if is_float(a) or is_float(b):
+        return float(a) + float(b)
+    return checked(a + b, line, False)
+
+
+def num_sub(a, b, line):
+    if is_float(a) or is_float(b):
+        return float(a) - float(b)
+    return checked(a - b, line, True)
+
+
+def num_mul(a, b, line):
+    if is_float(a) or is_float(b):
+        return float(a) * float(b)
+    return checked(a * b, line, False)
+
+
+def num_div(a, b, line):
+    if is_float(a) or is_float(b):
+        return float(a) / float(b)
+    if b == 0:
+        raise at(line, "除以零")
+    return trunc_div(a, b)
 
 
 class Expr:
@@ -227,12 +260,10 @@ class Expr:
             c = self.peek()
             if c == '+':
                 self.i += 1
-                r = self.term()
-                v = checked(v + r, self.line, False)
+                v = num_add(v, self.term(), self.line)
             elif c == '-':
                 self.i += 1
-                r = self.term()
-                v = checked(v - r, self.line, True)
+                v = num_sub(v, self.term(), self.line)
             else:
                 break
         return v
@@ -244,14 +275,10 @@ class Expr:
             c = self.peek()
             if c == '*':
                 self.i += 1
-                r = self.unary()
-                v = checked(v * r, self.line, False)
+                v = num_mul(v, self.unary(), self.line)
             elif c == '/':
                 self.i += 1
-                r = self.unary()
-                if r == 0:
-                    raise at(self.line, "除以零")
-                v = trunc_div(v, r)
+                v = num_div(v, self.unary(), self.line)
             else:
                 break
         return v
@@ -260,7 +287,10 @@ class Expr:
         self.skip_ws()
         if self.peek() == '-':
             self.i += 1
-            return -self.unary()
+            v = self.unary()
+            if is_float(v):
+                return -v
+            return checked(-v, self.line, False)
         return self.primary()
 
     def primary(self):
@@ -281,11 +311,31 @@ class Expr:
     def number(self):
         self.skip_ws()
         start = self.i
-        while self.i < len(self.s) and self.s[self.i].isalnum():
-            self.i += 1
+        seen_dot = False
+        while self.i < len(self.s):
+            c = self.s[self.i]
+            if c.isalnum():
+                self.i += 1
+            elif (
+                c == "."
+                and not seen_dot
+                and not self.s[start:self.i].lower().startswith("0x")
+            ):
+                seen_dot = True
+                self.i += 1
+            else:
+                break
         tok = self.s[start:self.i]
         if not tok:
             raise at(self.line, "表达式缺少数值: {}".format(self.s))
+        if seen_dot:
+            try:
+                v = float(tok)
+            except ValueError:
+                raise at(self.line, "非法数字: {}".format(tok))
+            if not math.isfinite(v):
+                raise at(self.line, "非法数字: {}".format(tok))
+            return v
         low = tok.lower()
         if low.startswith("0x"):
             body, base = tok[2:], 16
@@ -315,13 +365,55 @@ def trunc_div(a, b):
     return -q
 
 
-def eval(src, line):
+def eval_num(src, line):
     p = Expr(src, line)
     v = p.expr()
     p.skip_ws()
     if p.i != len(src):
         raise at(line, "表达式含多余字符: {}".format(src))
     return v
+
+
+def eval(src, line):
+    """要求结果必须是整数（不接受小数）。"""
+    v = eval_num(src, line)
+    if is_float(v):
+        raise at(line, "此处需要整数，不能是小数: {}（值为 {}）".format(src, v))
+    return v
+
+
+def f64_to_f16_bits(value, line):
+    """小数 → IEEE754 binary16 位模式，round-to-nearest-even。超范围/NaN/Inf 报错。"""
+    if math.isnan(value):
+        raise at(line, "小数无法转换为 FP16：NaN")
+    sign = 0x8000 if math.copysign(1.0, value) < 0 else 0
+    a = abs(value)
+    if a == 0.0:
+        return sign
+    if a >= 65520.0 or math.isinf(a):
+        raise at(line, "小数 {} 超出 FP16 可表示范围".format(value))
+    if a < 6.103515625e-05:
+        # 次正规：步长 2^-24
+        m = round_half_even(a / 5.960464477539063e-08)
+        if m >= 1024:
+            return sign | 0x0400
+        return sign | m
+    e = math.floor(math.log2(a))
+    exp_field = e + 15
+    mant_f = (a / (2.0 ** e) - 1.0) * 1024.0
+    mant = round_half_even(mant_f)
+    if mant == 1024:
+        mant = 0
+        exp_field += 1
+    if exp_field < 1 or exp_field > 30:
+        raise at(line, "小数 {} 超出 FP16 可表示范围".format(value))
+    return sign | (exp_field << 10) | mant
+
+
+def round_half_even(x):
+    """四舍六入五取偶（Python round 对浮点本身就是 banker's rounding）。"""
+    return int(round(x))
+
 
 
 # ==================== 模块: preprocess ====================
@@ -1018,7 +1110,11 @@ def parse_half_values(s, line):
     out = []
     for part in s.split(","):
         for tok in part.split():
-            out.append(eval(tok, line))
+            v = eval_num(tok, line)
+            if is_float(v):
+                out.append(f64_to_f16_bits(v, line))
+            else:
+                out.append(v)
     return out
 
 
@@ -1173,6 +1269,21 @@ def resolve_value(tok, symbols, line):
     return v
 
 
+def resolve_imm16(tok, symbols, line):
+    """16bit 立即数：符号、整数表达式，或小数（自动转 FP16 位模式）。"""
+    t = tok.strip()
+    if t in symbols:
+        return symbols[t]
+    v = eval_num(t, line)
+    if is_float(v):
+        return f64_to_f16_bits(v, line)
+    if v < 0:
+        raise at(line, "立即数不能为负: {}".format(tok))
+    if v > 0xFFFF:
+        raise at(line, "LDI 立即数超出 16bit: {}".format(tok))
+    return v
+
+
 def branch_addr(tok, symbols, line):
     t = tok.strip()
     if t in symbols:
@@ -1320,9 +1431,7 @@ def encode_instr(instr, symbols):
         raise at(line, "MOV 需要 2 或 3 个操作数: 目的 [源] type")
     if m == "LDI":
         require(op, 2, "LDI 需要 2 个操作数: 目的 立即数", line)
-        imm = resolve_value(op[1], symbols, line)
-        if imm > 0xFFFF:
-            raise at(line, "LDI 立即数超出 16bit: {}".format(op[1]))
+        imm = resolve_imm16(op[1], symbols, line)
         return build(0x2, parse_reg(op[0], line),
                      (imm >> 12) & 0xF, (imm >> 8) & 0xF, (imm >> 4) & 0xF, imm & 0xF)
     if m == "SEL":
