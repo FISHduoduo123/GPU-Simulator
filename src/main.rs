@@ -1,27 +1,24 @@
-//! GPU 模拟器命令行入口：把一段程序加载进 4 核 warp 逐周期运行，
-//! 每周期打印 warp 级状态与每个核心的寄存器组。
+//! GPU 模拟器命令行入口：加载程序镜像，运行到 HLT/DONE 或上限，逐周期打印整机状态。
 //!
 //! 用法：
 //!   gpu run <程序文件> [最大周期]
-//!   gpu step <程序文件> [周期数] —— 逐周期推进，每周期打印一次
+//!   gpu step <程序文件> [周期数] —— 逐周期推进（整机单步）
 //!
 //! 程序文件支持两类：
-//!   - **.hex 内存镜像**：`ADDR: w0 w1 …`（半字地址；指令按大端 2 半字打包）
+//!   - **.hex 内存镜像**：`ADDR: w0 w1 …`（地址/字均为 16 进制半字）
 //!   - 汇编/24bit 十六进制程序：每行一条指令，`#` 后为注释，如 `0xA210` 或助记符（见 [`asm`]）
 
 use std::io::{self, Write};
 use std::process::ExitCode;
 
-use gpu_core::op;
-use gpu_core::{Gpu, GpuOut, Memory, enc, enc_ldi, GpuSystem};
+use gpu_core::{Gpu, GpuOut, Memory, enc, enc_ldi, op};
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(|s| s.as_str()) {
         None | Some("-h") | Some("--help") => { print_help(); ExitCode::SUCCESS }
-        Some("run") => run_file(&args[1..], false),
-        Some("step") => run_file(&args[1..], true),
-        Some("gpu") => run_gpu(&args[1..]),
+        Some("run") => run_device(&args[1..], false),
+        Some("step") => run_device(&args[1..], true),
         Some(other) => {
             eprintln!("未知命令：{other}（试试 `gpu --help`）");
             ExitCode::FAILURE
@@ -32,12 +29,14 @@ fn main() -> ExitCode {
 fn print_help() {
     println!(
         "GPU 模拟器命令行\n\n\
-         用法：\n  gpu run <程序文件> [最大周期]\n  gpu step <程序文件> [周期数]\n  gpu gpu <程序文件> [最大周期]\n\n\
-         run/step 启动时会交互式询问 PC（hex/dec、空=0、范围 0..65535）；\n\
-         gpu 设备模式先载入程序镜像、再询问 kernel 表基址，回车即产生一次 start 上升沿。程序文件可以是\n\
-         .hex 内存镜像（`ADDR: w0 w1 …`，半字地址），或逐行指令（# 注释、24bit hex 或助记符）。\n\
+         用法：\n  gpu run <程序文件> [最大周期]\n  gpu step <程序文件> [周期数]\n\n\
+         run/step 都是整机运行（调度器 + 4 warp + 全局内存 + SYNC）。启动时先载入程序镜像，\n\
+         再交互式询问 kernel 表基址（16 进制，空=0，范围 0..65535），回车即产生一次 start 上升沿。\n\
          step 模式下每走一周期会提示：s/空行=下一周期，m=以 .hex 镜像格式打印当前内存，q/EOF=退出；\n\
-         停机（HLT/DONE）后自动结束。[周期数] 为单步上限（缺省不限）。\n\n\
+         停机（HLT/DONE）后自动结束。[周期数] 为单步上限（缺省不限）；run 的[最大周期]缺省 1000000。\n\n\
+         程序文件：\n\
+         - .hex 内存镜像：每行 `地址: 字0 字1 …`（地址/字均为 16 进制半字）\n\
+         - 汇编/24bit 十六进制：每行一条指令，`#` 注释；支持助记符（见下）\n\n\
          助记符：LDI rX imm | MOV rX rY | MOV.M rX | ADD/SUB/MUL/XOR/AND/OR/NOT/SHL/SHR rD rA [rB]\n\
          HADD/HSUB/HMUL/HRECIP/HMAX/HMIN rD rA [rB] | STR rData rBase | LDR rDst rBase\n\
          PUSH rData | POP rDst | BRA addr | BRAF addr cond | BRAP addr | REA | CALL addr | RET\n\
@@ -45,9 +44,32 @@ fn print_help() {
     );
 }
 
-fn run_file(args: &[String], interactive: bool) -> ExitCode {
-    let path = args.first();
-    let Some(path) = path else {
+/// 载入程序镜像到统一内存（65536 个半字），返回 (Memory, 描述)。
+fn load_memory(body: &str) -> Result<(Memory, String), String> {
+    let mut mem = Memory::new(65536);
+    let first = body.trim().lines().find(|l| !l.trim().is_empty()).unwrap_or("");
+    if first.contains(':') {
+        let pairs = parse_hex_image(body)?;
+        let max_addr = pairs.iter().map(|&(a, _)| a).max().unwrap_or(0);
+        for (a, w) in &pairs {
+            mem.write(*a as u32, *w);
+        }
+        Ok((mem, format!(".hex 镜像 {} 个字（0x0000–0x{:04X}）", pairs.len(), max_addr)))
+    } else {
+        let prog = assemble(body).map_err(|l| format!("第 {l} 行无法解析"))?;
+        let mut addr: u16 = 0;
+        for i in &prog {
+            mem.write(addr as u32, (i >> 8) as u16);
+            mem.write(addr.wrapping_add(1) as u32, ((i & 0xFF) as u16) << 8);
+            addr = addr.wrapping_add(2);
+        }
+        Ok((mem, format!("汇编 {} 条指令（装入 0x0000–0x{:04X}）", prog.len(), addr.wrapping_sub(2))))
+    }
+}
+
+/// 运行整机（run / step 共用）：载入镜像 → 询问 kernel 表基址 → 逐周期打印整机状态。
+fn run_device(args: &[String], step_mode: bool) -> ExitCode {
+    let Some(path) = args.first() else {
         eprintln!("缺少程序文件（用法见 gpu --help）");
         return ExitCode::FAILURE;
     };
@@ -55,27 +77,40 @@ fn run_file(args: &[String], interactive: bool) -> ExitCode {
         Ok(b) => b,
         Err(e) => { eprintln!("读取 {} 失败：{e}", path); return ExitCode::FAILURE; }
     };
-    let arg1 = args.get(1).and_then(|s| s.parse::<u64>().ok());
-    // step 模式：交互式单步（敲 s 走下一周期），[周期数] 为可选上限（缺省不限）；run 模式：上限=最大周期
-    let step_each = if interactive { Some(arg1.unwrap_or(u64::MAX)) } else { None };
-    let maxcycles = if interactive { u64::MAX } else { arg1.unwrap_or(1_000_000) };
-    let pc = match prompt_pc() {
-        Ok(p) => p,
+    let maxcycles = args.get(1).and_then(|s| s.parse::<u64>().ok())
+        .unwrap_or(if step_mode { u64::MAX } else { 1_000_000 });
+    let (mem, desc) = match load_memory(&body) {
+        Ok(v) => v,
         Err(e) => { eprintln!("{e}"); return ExitCode::FAILURE; }
     };
-    // 第一行含 `:` 判定为 .hex 内存镜像，否则按汇编/十六进制程序
-    let first = body.trim().lines().find(|l| !l.trim().is_empty()).unwrap_or("");
-    if first.contains(':') {
-        match parse_hex_image(&body) {
-            Ok(pairs) => run_hex(&pairs, step_each, maxcycles, pc),
-            Err(e) => { eprintln!("解析 .hex 失败：{e}"); ExitCode::FAILURE }
+    let cfg_base = match prompt_kernel_base() {
+        Ok(b) => b,
+        Err(e) => { eprintln!("{e}"); return ExitCode::FAILURE; }
+    };
+    let mut g = Gpu::with_memory(mem, cfg_base);
+    println!("== GPU 设备：{}，kernel 表基址=0x{:04X}，最大 {} 周期 ==", desc, cfg_base, maxcycles);
+
+    let mut out = g.step(true); // 回车 → 一次 start 上升沿
+    print_gpu(&g, &out);
+    loop {
+        if out.done {
+            println!("[done] 已在周期 {} 完成", out.cycle);
+            break;
         }
-    } else {
-        match assemble(&body) {
-            Ok(prog) => run_asm(&prog, step_each, maxcycles, pc),
-            Err(l) => { eprintln!("第 {l} 行无法解析"); ExitCode::FAILURE }
+        if out.cycle >= maxcycles {
+            println!("[达到最大周期 {}，停止]", maxcycles);
+            break;
         }
+        if step_mode {
+            if !wait_next_step(&g.mem) {
+                println!("[用户退出] 已运行 {} 周期", out.cycle);
+                break;
+            }
+        }
+        out = g.step(false);
+        print_gpu(&g, &out);
     }
+    ExitCode::SUCCESS
 }
 
 /// 解析 `.hex` 内存镜像：每行 `ADDR: w0 w1 …`（地址与字均为十六进制半字）。
@@ -102,16 +137,6 @@ fn parse_hex_image(src: &str) -> Result<Vec<(u16, u16)>, String> {
     }
 }
 
-/// 交互式读取启动 PC：hex(`0x…`)/dec，空=0，越界 0..65535 报错。
-fn prompt_pc() -> Result<u16, String> {
-    print!("Enter startup PC (16 进制, default 0): ");
-    io::stdout().flush().map_err(|e| e.to_string())?;
-    let mut line = String::new();
-    io::stdin().read_line(&mut line).map_err(|e| e.to_string())?;
-    let t = line.trim();
-    parse_pc(t)
-}
-
 /// 解析地址输入：空=0；一律按 16 进制（`0x…` 前缀可有可无）；超 0..65535 拒绝。
 fn parse_addr(t: &str, what: &str) -> Result<u16, String> {
     if t.is_empty() {
@@ -125,11 +150,6 @@ fn parse_addr(t: &str, what: &str) -> Result<u16, String> {
     Ok(v as u16)
 }
 
-/// 解析 PC 输入（空=0、hex/dec、范围 0..65535）。
-fn parse_pc(t: &str) -> Result<u16, String> {
-    parse_addr(t, "PC 值")
-}
-
 /// 交互式读取 kernel 表基址（hex/dec、空=0、范围 0..65535）。
 fn prompt_kernel_base() -> Result<u16, String> {
     print!("Enter kernel 表基址 (16 进制, default 0): ");
@@ -137,104 +157,6 @@ fn prompt_kernel_base() -> Result<u16, String> {
     let mut line = String::new();
     io::stdin().read_line(&mut line).map_err(|e| e.to_string())?;
     parse_addr(line.trim(), "kernel 表基址")
-}
-
-/// 运行汇编/24bit 指令程序（装入统一内存地址 0,2,4,…）。
-fn run_asm(prog: &[u32], step_each: Option<u64>, maxcycles: u64, start_pc: u16) -> ExitCode {
-    let mem_words = (prog.len() * 2 + 16).max(64);
-    let mut s = GpuSystem::new(prog.to_vec(), mem_words);
-    println!(
-        "== 汇编程序 {} 条指令，内存 {} 字，起始 PC=0x{:04X} ==",
-        prog.len(),
-        mem_words,
-        start_pc
-    );
-    drive(&mut s, start_pc, step_each, maxcycles, step_each.is_some())
-}
-
-/// 运行 `.hex` 内存镜像（统一内存：数据区 + 指令区同源取指）。
-fn run_hex(pairs: &[(u16, u16)], step_each: Option<u64>, maxcycles: u64, start_pc: u16) -> ExitCode {
-    let max_addr = pairs.iter().map(|&(a, _)| a as usize).max().unwrap_or(0);
-    let mut s = GpuSystem::with_memory(Memory::new(max_addr + 2));
-    s.load_hex(pairs);
-    println!(
-        "== .hex 镜像 {} 个字（地址 0x0000–0x{:04X}），起始 PC=0x{:04X} ==",
-        pairs.len(),
-        max_addr,
-        start_pc
-    );
-    drive(&mut s, start_pc, step_each, maxcycles, step_each.is_some())
-}
-
-/// 运行 GPU 顶层设备：先载入程序镜像（.hex/汇编），再询问 kernel 表基址；
-/// 回车即产生一次 start 上升沿开始执行，逐周期打印内部状态。
-fn run_gpu(args: &[String]) -> ExitCode {
-    let Some(path) = args.first() else {
-        eprintln!("缺少程序文件（用法见 gpu --help）");
-        return ExitCode::FAILURE;
-    };
-    let body = match std::fs::read_to_string(path) {
-        Ok(b) => b,
-        Err(e) => { eprintln!("读取 {} 失败：{e}", path); return ExitCode::FAILURE; }
-    };
-    let maxcycles = args.get(1).and_then(|s| s.parse::<u64>().ok()).unwrap_or(1_000_000);
-
-    // 1) 载入程序镜像到统一内存（65536 个半字）。
-    let mut mem = Memory::new(65536);
-    let first = body.trim().lines().find(|l| !l.trim().is_empty()).unwrap_or("");
-    let desc: String;
-    if first.contains(':') {
-        match parse_hex_image(&body) {
-            Ok(pairs) => {
-                let max_addr = pairs.iter().map(|&(a, _)| a).max().unwrap_or(0);
-                for (a, w) in &pairs {
-                    mem.write(*a as u32, *w);
-                }
-                desc = format!(".hex 镜像 {} 个字（0x0000–0x{:04X}）", pairs.len(), max_addr);
-            }
-            Err(e) => { eprintln!("解析 .hex 失败：{e}"); return ExitCode::FAILURE; }
-        }
-    } else {
-        match assemble(&body) {
-            Ok(prog) => {
-                let mut addr = 0u16;
-                for i in &prog {
-                    mem.write(addr as u32, (i >> 8) as u16);
-                    mem.write(addr.wrapping_add(1) as u32, ((i & 0xFF) as u16) << 8);
-                    addr = addr.wrapping_add(2);
-                }
-                desc = format!("汇编 {} 条指令（装入 0x0000–0x{:04X}）", prog.len(), addr.wrapping_sub(2));
-            }
-            Err(l) => { eprintln!("第 {l} 行无法解析"); return ExitCode::FAILURE; }
-        }
-    }
-
-    // 2) 询问 kernel 表基址（回车即开始）。
-    let cfg_base = match prompt_kernel_base() {
-        Ok(b) => b,
-        Err(e) => { eprintln!("{e}"); return ExitCode::FAILURE; }
-    };
-    let mut g = Gpu::with_memory(mem, cfg_base);
-    println!(
-        "== GPU 设备：{}，kernel 表基址=0x{:04X}，最大 {} 周期 ==",
-        desc, cfg_base, maxcycles
-    );
-
-    let mut out = g.step(true); // 回车 → 一次 start 上升沿
-    print_gpu(&g, &out);
-    loop {
-        if out.done {
-            println!("[done] 已在周期 {} 完成", out.cycle);
-            break;
-        }
-        if out.cycle >= maxcycles {
-            println!("[达到最大周期 {}]", maxcycles);
-            break;
-        }
-        out = g.step(false);
-        print_gpu(&g, &out);
-    }
-    ExitCode::SUCCESS
 }
 
 /// 打印 GPU 顶层内部状态（与单 warp 演示一致的 ASCII 表格）：
@@ -321,44 +243,6 @@ fn print_gpu(g: &Gpu, o: &GpuOut) {
     println!();
 }
 
-/// 逐周期推进并打印，直到停机/完成、达到单步上限或最大周期。
-///
-/// `interactive=true`（step 模式）时每走一周期就**等待用户输入**：输入 `s` 走下一周期；
-/// 空行/回车也当作 `s`；输入 `q` 退出；其余输入视为无效并提示。停机判定优先于等待。
-fn drive(
-    s: &mut GpuSystem,
-    start_pc: u16,
-    step_each: Option<u64>,
-    maxcycles: u64,
-    interactive: bool,
-) -> ExitCode {
-    s.pc = start_pc;
-    loop {
-        let so = s.step();
-        let c = so.cycle;
-        print_state(s, &so);
-        if (s.halted || s.done) && !s.flush {
-            println!("[结束] halted={} done={}（共 {} 周期）", s.halted, s.done, c);
-            break;
-        }
-        if let Some(e) = step_each {
-            if c >= e {
-                println!("[step 达到 {} 周期，停止]", e);
-                break;
-            }
-            if interactive && !wait_next_step(&s.mem) {
-                println!("[用户退出] 已运行 {} 周期", c);
-                break;
-            }
-        }
-        if c >= maxcycles {
-            println!("[达到最大周期 {}，停止]", maxcycles);
-            break;
-        }
-    }
-    ExitCode::SUCCESS
-}
-
 /// 交互单步：`s`/空行=走下一周期；`m`=以 .hex 镜像格式打印当前内存（不推进周期）；`q`/EOF=退出。
 /// 返回 `true` 表示继续下一周期。
 fn wait_next_step(mem: &Memory) -> bool {
@@ -402,79 +286,6 @@ fn status_name(status: u8) -> &'static str {
         0b11 => "DONE",
         _ => "?",
     }
-}
-
-/// 打印一个周期的 warp 级状态 + 4 核寄存器（ASCII 表格，避免输出过密）。
-fn print_state(s: &GpuSystem, so: &gpu_core::StepOut) {
-    // 1) 全局状态
-    let en: String = (0..4)
-        .map(|k| if so.en[k] { "ON" } else { "--" })
-        .collect::<Vec<_>>()
-        .join(" ");
-    let g_header: Vec<String> =
-        ["cycle", "pc", "instr", "en", "jump", "halted", "done"]
-            .iter().map(|s| s.to_string()).collect();
-    let g_rows: Vec<Vec<String>> = vec![vec![
-        format!("{}", so.cycle),
-        format!("0x{:04X}", so.pc),
-        format!("0x{:06X}", so.instr & 0xFF_FFFF),
-        en,
-        format!("req={} @0x{:04X}", so.jump_req as u8, so.jump_addr),
-        format!("{}", so.halted),
-        format!("{}", so.done),
-    ]];
-    let g_right: Vec<bool> = vec![true, true, true, false, false, true, true];
-
-    // 2) BRU 状态
-    let b = &s.bru;
-    let conv: Vec<String> = b
-        .conv_stack
-        .iter()
-        .map(|e| format!("p{} m{:X} @0x{:04X}", e.path, e.mask4, e.ret_addr))
-        .collect();
-    let call: Vec<String> = b.call_stack.iter().map(|a| format!("0x{:04X}", a)).collect();
-    let b_header: Vec<String> =
-        ["state", "pc", "conv_stack", "call_stack"]
-            .iter().map(|s| s.to_string()).collect();
-    let b_rows: Vec<Vec<String>> = vec![vec![
-        format!("{}({})", bru_state_name(b.state), b.state),
-        format!("0x{:04X}", b.pc),
-        if conv.is_empty() { "-".to_string() } else { conv.join(", ") },
-        if call.is_empty() { "-".to_string() } else { call.join(", ") },
-    ]];
-    let b_right: Vec<bool> = vec![false, true, false, false];
-
-    // 3) 每核心：En / flags / mask / r0..r15（前 2 列文字、后续列数值右对齐）
-    let mut r_header: Vec<String> =
-        ["core", "En", "stt", "flags", "mask"].iter().map(|s| s.to_string()).collect();
-    r_header.extend((0..16).map(|i| format!("r{i}")));
-    let mut r_rows: Vec<Vec<String>> = Vec::with_capacity(4);
-    for k in 0..4 {
-        let c = &s.cores[k];
-        let regs = c.rf.snapshot();
-        let mut r: Vec<String> = vec![
-            format!("{k}"),
-            if so.en[k] { "ON".to_string() } else { "OFF".to_string() },
-            format!("{}", status_name(so.per_core[k].status)),
-            format!("0x{:04X}", c.flags_port() & 0xFFFF),
-            format!("{:X}", c.mask_port() as u8),
-        ];
-        r.extend(regs.iter().map(|v| format!("{v:04X}")));
-        r_rows.push(r);
-    }
-    let r_right: Vec<bool> = std::iter::repeat(false)
-        .take(3)
-        .chain(std::iter::repeat(true).take(2 + 16))
-        .collect();
-
-    // 三张表统一总宽度：取最宽者作为目标，使左右框对齐。
-    let target = table_total(&g_header, &g_rows)
-        .max(table_total(&b_header, &b_rows))
-        .max(table_total(&r_header, &r_rows));
-    table_print(&g_header, &g_rows, &g_right, target);
-    table_print(&b_header, &b_rows, &b_right, target);
-    table_print(&r_header, &r_rows, &r_right, target);
-    println!();
 }
 
 /// 计算出各列显示宽度后的表格总宽度（含左右边框）。

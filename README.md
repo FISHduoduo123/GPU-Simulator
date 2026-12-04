@@ -14,32 +14,95 @@
 - 4-thread（2×2）SIMT warp：锁步取指、栈式分支收敛、独立调用栈。
 - FP16（IEEE 754 half）浮点：HADD/HSUB/HMUL/HRECIP/HFMA/HMAX/HMIN/HCVT。
 - 全局块调度：block 按行发派到多 warp 槽位；kernel 链表（`cfg1`）链式推进。
-- 多种运行模式：连续运行（`run`）、交互单步（`step`，含 `s/m/q`）、GPU 设备内览（`gpu`）。
+- 整机运行模式：`run`（连续）与 `step`（交互单步，`s/m/q`），均运行完整 GPU（调度器 + 4 warp + 全局内存 + SYNC）。
 
-## 快速上手
+## 快速上手（两种方式）
+
+### 方式一：直接使用预编译 exe（Release 附件）
+
+1. 下载 `gpu-v0.1.0-windows-x64.zip` 并解压，得到 `gpu.exe`。
+2. 在 exe 所在目录打开 PowerShell / 终端。**PowerShell 默认不从「当前目录」找可执行文件，需加 `.\` 前缀**：
+
+   ```powershell
+   .\gpu.exe --help
+   .\gpu.exe run D:\某路径\macro_out.hex
+   ```
+
+   双击 exe 会一闪而过——它是命令行程序，打印帮助后退出，属正常现象。
+3. `run` 连续运行，`step` 逐周期单步，两者都跑完整个 GPU（调度器 + 4 warp）。
+
+### 方式二：从源码编译运行
 
 ```bash
-cargo build
-cargo run --bin gpu -- run <程序文件> [最大周期]
-cargo run --bin gpu -- step <程序文件> [周期数]
-cargo run --bin gpu -- gpu <最大周期>
+cargo build --release                          # 无 MSVC 时项目已内置 MinGW(x86_64-pc-windows-gnu) 配置，直接 cargo build 即可
+.\target\x86_64-pc-windows-gnu\release\gpu.exe run <程序文件>
+cargo run --bin gpu -- run <程序文件> [最大周期] # 或这样直接跑
 ```
-
-> 各行含义：编译 ／ 连续跑 ／ 交互单步 ／ GPU 设备模式（载入镜像→输入 kernel 表基址→回车开始，ASCII 表格打印调度器·每 warp·每核内部状态）。
-> 命令请**逐条输入，不要带上行尾注释 `# …`**（cargo 会把 `#` 当参数报 `unexpected argument '#'`）。
-> 本机未装 MSVC 时，项目已含 `.cargo/config.toml` 默认使用 MinGW(`x86_64-pc-windows-gnu`) 链接，直接 `cargo build` 即可。
 
 ## 命令行
 
-- 地址输入一律按 **16 进制**（`0x` 前缀可有可无，如 `1000`=`0x1000`），空=0，越界 0..65535 拒绝。
-- `step` 每周期提示：`s`/空行=下一周期，`m`=以 .hex 格式打印当前内存，`q`/EOF=退出；停机自动结束。
-- 每周期打印：`pc/instr/en/jump`、BRU（state/收敛栈/调用栈）、每核 `En/stt/flags/mask/r0..r15`。
-- `gpu`（设备模式）先载入程序镜像（.hex/汇编），再交互式输入 **kernel 表基址**（16 进制，空=0），回车即产生一次 `start` 上升沿开始执行；逐周期打印 **GPU 内部状态**：调度器（6 寄存器/光标）、每 warp（WCU 状态/`task_addr`/坐标/`mem_en`/PC/使能/freeze/sync）、BRU（收敛栈/调用栈）、每核（状态/掩码/标志/栈计数器/r0..r15）。
-- 程序文件（首行含 `:` 判定为 .hex）：
-  - **.hex 内存镜像** `ADDR: w0 w1 …`（半字地址）：载入统一内存，指令按大端 2 半字打包取指。
-  - **汇编/24bit 十六进制**：每行一条指令，`#` 注释。
+通用规则：
+- 所有**地址一律 16 进制**（`0x`/`0X` 前缀可有可无，`1000` 即 `0x1000`），空=0，范围 0..65535，越界拒绝。
+- 程序文件类型按首行是否含 `:` 判定：**.hex 内存镜像**（每行 `地址: 字0 字1 …`，地址/字均为 16 进制半字）或**汇编/24bit 十六进制**（每行一条指令，`#` 注释、支持助记符，见 `--help`）。
 
-## 目录结构
+```bash
+gpu run  <程序文件> [最大周期]   # 整机连续运行（缺省 1000000 周期上限）
+gpu step <程序文件> [周期数]     # 整机单步（缺省周期上限不限）
+gpu --help                       # 帮助
+```
+
+- `run` / `step` 均运行**整个 GPU**（调度器 + 4 warp + 全局内存 + SYNC）。
+- 启动时先载入镜像，再交互式询问 **kernel 表基址**（16 进制，回车=0x0000=收到一次 start 上升沿即开始）。
+- `step` 每周期提示：`s` 或空行=下一周期，`m`=以 .hex 格式打印当前内存，`q`/EOF=退出；HLT/DONE 后自动结束。
+
+## 状态输出各表每列含义
+
+每周期打印三张表：
+
+**① 调度器表**
+
+| 列 | 含义 |
+|---|---|
+| cycle | 周期数 |
+| running | 调度器是否在运行 |
+| done | 整机完成（所有 kernel 派完且所有 warp 停机 且下一个 kernel 基址为 0） |
+| cfg.code | 当前 kernel 代码起始地址（配置项 cfg0） |
+| cfg.next | 下一个 kernel 列表基址（cfg1；`0x0000` = 结束） |
+| block | 当前 kernel 的 block 维度 `block_x×block_y`（cfg2×cfg3） |
+| grid | 网格维度 `grid_x×grid_y`（cfg4×cfg5） |
+| 光标 | 下一个待派 block 坐标 `(nxt_x,nxt_y)`，0 基 |
+| 载入 | 当前 kernel 配置是否已载入（cfg_loaded） |
+| 派完 | 当前 kernel 的 block 是否全部派完（all_dispatched） |
+
+**② 每 warp 汇总表（4 行 = 4 个 warp）**
+
+| 列 | 含义 |
+|---|---|
+| warp | warp 槽位号 0–3 |
+| WCU | warp 控制单元状态：`Standby`=待机等派发 / `Work`=执行中 |
+| task_addr | 本 warp 当前 kernel 代码起始地址（WCU 中的任务指针） |
+| coord | 当前 block 坐标 `(block_x,block_y)(grid_x,grid_y)` |
+| mem_en | 该 warp 访存接口是否开启 |
+| pc | 该 warp 的 PC（半字地址） |
+| en | 4 核使能 `ON`/`--` |
+| freeze | 因 SYNC 冻结（等待栅栏释放） |
+| sync | 已发出 SYNC 请求（等待其他 warp 到齐） |
+| BRU | 分支单元状态（`普通(n)` / `收敛·路径1(n)` / `收敛·路径2(n)`） |
+| conv | 收敛栈（`p1 m<4bit掩码> @<地址>`，多项逗号分隔，`-` = 空） |
+| call | 调用栈（返回地址，`-` = 空） |
+
+**③ 每核表（16 行 = 4 warp × 4 核）**
+
+| 列 | 含义 |
+|---|---|
+| w / c | warp 号 / 核号 |
+| stt | 核状态（`RUN`/`HLT`/`RSV`/`DONE`） |
+| mask | 掩码寄存器（16 进制） |
+| flags | 16bit 标志位 |
+| ctr | 栈计数器（PUSH/POP 用，地址 = r15 + ctr） |
+| r0..r15 | 通用寄存器 |
+
+## 目录结构## 目录结构
 
 ```
 GPU/
