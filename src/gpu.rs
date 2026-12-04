@@ -334,6 +334,13 @@ impl Gpu {
         }
     }
 
+    /// 用已装载好的内存构造 GPU（用于从 .hex/汇编程序镜像启动）。
+    pub fn with_memory(mem: Memory, cfg_base: u16) -> Self {
+        let mut g = Self::new(0, cfg_base);
+        g.mem = mem;
+        g
+    }
+
     /// 把 24bit 指令按大端 2 半字写入 `addr`（`unit[addr]=I[23:8]`、`unit[addr+1]=I[7:0]<<8`）。
     pub fn load_instr(&mut self, addr: u16, i: u32) {
         self.mem.write(addr as u32, (i >> 8) as u16);

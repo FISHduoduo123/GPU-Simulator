@@ -32,8 +32,9 @@ fn main() -> ExitCode {
 fn print_help() {
     println!(
         "GPU 模拟器命令行\n\n\
-         用法：\n  gpu demo\n  gpu run <程序文件> [最大周期]\n  gpu step <程序文件> [周期数]\n\n\
-         run/step 启动时会交互式询问 PC（hex/dec、空=0、范围 0..65535）。程序文件可以是\n\
+         用法：\n  gpu run <程序文件> [最大周期]\n  gpu step <程序文件> [周期数]\n  gpu gpu <程序文件> [最大周期]\n\n\
+         run/step 启动时会交互式询问 PC（hex/dec、空=0、范围 0..65535）；\n\
+         gpu 设备模式先载入程序镜像、再询问 kernel 表基址，回车即产生一次 start 上升沿。程序文件可以是\n\
          .hex 内存镜像（`ADDR: w0 w1 …`，半字地址），或逐行指令（# 注释、24bit hex 或助记符）。\n\
          step 模式下每走一周期会提示：s/空行=下一周期，m=以 .hex 镜像格式打印当前内存，q/EOF=退出；\n\
          停机（HLT/DONE）后自动结束。[周期数] 为单步上限（缺省不限）。\n\n\
@@ -103,7 +104,7 @@ fn parse_hex_image(src: &str) -> Result<Vec<(u16, u16)>, String> {
 
 /// 交互式读取启动 PC：hex(`0x…`)/dec，空=0，越界 0..65535 报错。
 fn prompt_pc() -> Result<u16, String> {
-    print!("Enter startup PC (hex 0x…/dec, default 0): ");
+    print!("Enter startup PC (16 进制, default 0): ");
     io::stdout().flush().map_err(|e| e.to_string())?;
     let mut line = String::new();
     io::stdin().read_line(&mut line).map_err(|e| e.to_string())?;
@@ -111,21 +112,31 @@ fn prompt_pc() -> Result<u16, String> {
     parse_pc(t)
 }
 
-/// 解析 PC 输入：空=0；`0x…` 十六进制，否则十进制；超 0..65535 拒绝。
-fn parse_pc(t: &str) -> Result<u16, String> {
+/// 解析地址输入：空=0；一律按 16 进制（`0x…` 前缀可有可无）；超 0..65535 拒绝。
+fn parse_addr(t: &str, what: &str) -> Result<u16, String> {
     if t.is_empty() {
         return Ok(0);
     }
-    let v = if let Some(h) = t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")) {
-        u32::from_str_radix(h, 16)
-    } else {
-        t.parse::<u32>()
-    }
-    .map_err(|_| format!("无效的 PC 值：{t}"))?;
+    let h = t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")).unwrap_or(t);
+    let v = u32::from_str_radix(h, 16).map_err(|_| format!("无效的 {what}（需为 16 进制）：{t}"))?;
     if v > 0xFFFF {
-        return Err(format!("PC 超出范围 0..65535：{t}"));
+        return Err(format!("{what} 超出范围 0..65535：{t}"));
     }
     Ok(v as u16)
+}
+
+/// 解析 PC 输入（空=0、hex/dec、范围 0..65535）。
+fn parse_pc(t: &str) -> Result<u16, String> {
+    parse_addr(t, "PC 值")
+}
+
+/// 交互式读取 kernel 表基址（hex/dec、空=0、范围 0..65535）。
+fn prompt_kernel_base() -> Result<u16, String> {
+    print!("Enter kernel 表基址 (16 进制, default 0): ");
+    io::stdout().flush().map_err(|e| e.to_string())?;
+    let mut line = String::new();
+    io::stdin().read_line(&mut line).map_err(|e| e.to_string())?;
+    parse_addr(line.trim(), "kernel 表基址")
 }
 
 /// 运行汇编/24bit 指令程序（装入统一内存地址 0,2,4,…）。
@@ -155,53 +166,61 @@ fn run_hex(pairs: &[(u16, u16)], step_each: Option<u64>, maxcycles: u64, start_p
     drive(&mut s, start_pc, step_each, maxcycles, step_each.is_some())
 }
 
-/// 运行 GPU 顶层设备：加载 2 段 kernel（演示任务链表），逐周期推进并打印内部状态。
+/// 运行 GPU 顶层设备：先载入程序镜像（.hex/汇编），再询问 kernel 表基址；
+/// 回车即产生一次 start 上升沿开始执行，逐周期打印内部状态。
 fn run_gpu(args: &[String]) -> ExitCode {
-    let maxcycles = args.first().and_then(|s| s.parse::<u64>().ok()).unwrap_or(128);
-    let mut g = Gpu::new(4096, 0x0000);
+    let Some(path) = args.first() else {
+        eprintln!("缺少程序文件（用法见 gpu --help）");
+        return ExitCode::FAILURE;
+    };
+    let body = match std::fs::read_to_string(path) {
+        Ok(b) => b,
+        Err(e) => { eprintln!("读取 {} 失败：{e}", path); return ExitCode::FAILURE; }
+    };
+    let maxcycles = args.get(1).and_then(|s| s.parse::<u64>().ok()).unwrap_or(1_000_000);
 
-    // —— block 配置链表（6 半字/项：code, next, block_x, block_y, grid_x, grid_y）——
-    // 列表①@0x0000：kernel A 起点 0x0020，完成后续链到 0x0008；block_x=1,block_y=1 → 2×2=4 个 block → 4 warp 各分一个
-    // 列表②@0x0008：kernel B 起点 0x0030，1 个 block（0,0），链表尾（next=0）
-    let lists: [[u16; 6]; 2] = [
-        [0x0020, 0x0008, 1, 1, 2, 2],
-        [0x0030, 0x0000, 0, 0, 1, 1],
-    ];
-    for (i, &[code, next, bx, by, gx, gy]) in lists.iter().enumerate() {
-        let base = (i * 6) as u16;
-        g.store_unit(base, code);
-        g.store_unit(base.wrapping_add(1), next);
-        g.store_unit(base.wrapping_add(2), bx);
-        g.store_unit(base.wrapping_add(3), by);
-        g.store_unit(base.wrapping_add(4), gx);
-        g.store_unit(base.wrapping_add(5), gy);
-    }
-    // —— kernel A @0x0020：LDI r1,8 / LDI r2,0x1111 / PUSH r2 / POP r3 / DONE ——
-    let prog_a: [u32; 5] = [
-        enc_ldi(1, 8),
-        enc_ldi(2, 0x1111),
-        enc(op::MEM, &[0, 2, 0, 0, 0x2]), // PUSH r2
-        enc(op::MEM, &[3, 0, 0, 0, 0x3]), // POP r3
-        enc(op::DONE, &[0, 0, 0, 0, 0]),
-    ];
-    // —— kernel B @0x0030：LDI r4,5 / HLT ——
-    let prog_b: [u32; 2] = [
-        enc_ldi(4, 5),
-        enc(op::HLT, &[0, 0, 0, 0, 0]),
-    ];
-    let mut a = 0x0020u16;
-    for i in prog_a {
-        g.load_instr(a, i);
-        a = a.wrapping_add(2);
-    }
-    let mut a = 0x0030u16;
-    for i in prog_b {
-        g.load_instr(a, i);
-        a = a.wrapping_add(2);
+    // 1) 载入程序镜像到统一内存（65536 个半字）。
+    let mut mem = Memory::new(65536);
+    let first = body.trim().lines().find(|l| !l.trim().is_empty()).unwrap_or("");
+    let desc: String;
+    if first.contains(':') {
+        match parse_hex_image(&body) {
+            Ok(pairs) => {
+                let max_addr = pairs.iter().map(|&(a, _)| a).max().unwrap_or(0);
+                for (a, w) in &pairs {
+                    mem.write(*a as u32, *w);
+                }
+                desc = format!(".hex 镜像 {} 个字（0x0000–0x{:04X}）", pairs.len(), max_addr);
+            }
+            Err(e) => { eprintln!("解析 .hex 失败：{e}"); return ExitCode::FAILURE; }
+        }
+    } else {
+        match assemble(&body) {
+            Ok(prog) => {
+                let mut addr = 0u16;
+                for i in &prog {
+                    mem.write(addr as u32, (i >> 8) as u16);
+                    mem.write(addr.wrapping_add(1) as u32, ((i & 0xFF) as u16) << 8);
+                    addr = addr.wrapping_add(2);
+                }
+                desc = format!("汇编 {} 条指令（装入 0x0000–0x{:04X}）", prog.len(), addr.wrapping_sub(2));
+            }
+            Err(l) => { eprintln!("第 {l} 行无法解析"); return ExitCode::FAILURE; }
+        }
     }
 
-    println!("== GPU 设备：2 kernel 链表，cfg_base=0x0000，最大 {} 周期 ==", maxcycles);
-    let mut out = g.step(true); // 第 1 拍：start 上升沿
+    // 2) 询问 kernel 表基址（回车即开始）。
+    let cfg_base = match prompt_kernel_base() {
+        Ok(b) => b,
+        Err(e) => { eprintln!("{e}"); return ExitCode::FAILURE; }
+    };
+    let mut g = Gpu::with_memory(mem, cfg_base);
+    println!(
+        "== GPU 设备：{}，kernel 表基址=0x{:04X}，最大 {} 周期 ==",
+        desc, cfg_base, maxcycles
+    );
+
+    let mut out = g.step(true); // 回车 → 一次 start 上升沿
     print_gpu(&g, &out);
     loop {
         if out.done {
