@@ -20,3 +20,5 @@ Thumbs.db
 
 # DSH 沙箱临时锁文件
 .dsh-ops-update-*.lock
+# Release 构建产物
+/dist
