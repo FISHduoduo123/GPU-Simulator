@@ -19,12 +19,16 @@
 ## 快速上手
 
 ```bash
-cargo build                                        # 编译
-cargo run --bin gpu -- demo                        # 内置示例（PC=0）
-cargo run --bin gpu -- run <程序文件> [最大周期]    # 连续跑
-cargo run --bin gpu -- step <程序文件> [周期数]    # 交互单步
-cargo run --bin gpu -- gpu <最大周期>                # GPU 设备：2-kernel 链表，打印调度器/每 warp/每核内部状态
+cargo build
+cargo run --bin gpu -- demo
+cargo run --bin gpu -- run <程序文件> [最大周期]
+cargo run --bin gpu -- step <程序文件> [周期数]
+cargo run --bin gpu -- gpu <最大周期>
 ```
+
+> 各行含义：编译 ／ 内置示例（PC=0）／ 连续跑 ／ 交互单步 ／ GPU 设备模式（2-kernel 链表，打印调度器·每 warp·每核内部状态）。
+> 命令请**逐条输入，不要带上行尾注释 `# …`**（cargo 会把 `#` 当参数报 `unexpected argument '#'`）。
+> 本机未装 MSVC 时，项目已含 `.cargo/config.toml` 默认使用 MinGW(`x86_64-pc-windows-gnu`) 链接，直接 `cargo build` 即可。
 
 ## 命令行
 

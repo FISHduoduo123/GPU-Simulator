@@ -1,0 +1,6 @@
+# 本机未安装 MSVC (link.exe)，统一使用 MinGW (GNU) 目标。
+[build]
+target = "x86_64-pc-windows-gnu"
+
+[target.x86_64-pc-windows-gnu]
+linker = "D:/Soft_Tools/GCC/mingw64/bin/x86_64-w64-mingw32-gcc.exe"
