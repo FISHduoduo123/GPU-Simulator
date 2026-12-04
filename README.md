@@ -57,7 +57,7 @@ GPU/
 | FP16 FPU | `docs/core/fpu_spec.md` | `src/fpu.rs` | 已实现 |
 | 线程核心 | `docs/core/thread_core_spec.md` | `src/thread_core.rs` | 已实现；访存/原子待展开（SYNC 见 GPU 顶层） |
 | BRU | `docs/warp/bru_spec.md` | `src/bru.rs` | 已实现；收敛栈细节待完善 |
-| 内存 | `docs/memory/memory_spec.md` | `src/memory.rs` | 已实现（聚合+单背板；H3 多端口模型已定稿待物理化） |
+| 内存 | `docs/memory/memory_spec.md` | `src/memory.rs` | 已实现（**多端口：16 读写 + 7 读**（`read_ports`/`write_ports`）；单背板 16bit 单元） |
 | PC / Warp | `docs/warp/pc_spec.md` / `docs/warp/warp_spec.md` | — | 已确认 |
 | WCU（warp 控制单元） | `docs/warp/wcu_spec.md` | `src/gpu.rs`（Wcu） | **已实现**：工作/待机状态机，`task` 脉冲→Work+`mem_en`+坐标寄存器，`init` 复位 BRU/核心 |
 | Warp 内存接口 | `docs/warp/warp_mem_if_spec.md` | `src/gpu.rs` | 已实现（warp 内同址写仲裁 0>1>2>3；读广播） |
@@ -71,6 +71,6 @@ GPU/
 - [`docs/指令集表.md`](docs/指令集表.md) — 24bit 指令集权威字段表（每条指令的编码与字段含义）
 - [`docs/gpu_spec.md`](docs/gpu_spec.md) — GPU 顶层端口（`start`/`done`/`cfg_addr`）与内部装配
 - [`docs/gpu_workflow.md`](docs/gpu_workflow.md) — **GPU 工作流（完整优化版）**：`start`→派发→执行→同步→完成 的整条流水
-- 架构/执行流图：[`docs/diagrams/architecture_gpu.mmd`](docs/diagrams/architecture_gpu.mmd)、[`docs/diagrams/execution_flow_gpu.mmd`](docs/diagrams/execution_flow_gpu.mmd)
+- 架构/执行流图（**单文件、已配色区分模块**）：[`docs/diagrams/architecture_gpu.mmd`](docs/diagrams/architecture_gpu.mmd)（①模块架构 ②周期级执行流）
 - 顶层索引：`docs/PROJECT_STATUS.md`（交接框架 + 文档指针）、`docs/coding_roadmap.md`（编码就绪清单）、`docs/open_items.md`（架构待办总表 A–E）
 - `docs/` 下另有各模块规格（core / warp / memory）与 Mermaid 架构图（`docs/diagrams/`）

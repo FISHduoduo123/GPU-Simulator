@@ -36,7 +36,7 @@
 | # | 事项 | 现状 | 归属 |
 |---|---|---|---|
 | D1 | **warp 级内存控制接口** | **同拍同地址 STR 仲裁已实现 2026-12-01**（`src/system.rs handle_mem`）；同址读写读旧值、读返回按端口地址路由/同址广播已定（G10）；与全局内存控制器的完整端口/每拍请求数/原子同拍仲裁（→G12/H3）**待细说** | `docs/warp/warp_mem_if_spec.md`；`docs/memory/global_mem_controller_spec.md` |
-| D2 | 内存上移 GPU 全局级（分支 design/memory-decouple） | 方向已确认；**`src/gpu.rs`（2026-12-03）已由 GPU 顶层全局持 Memory、各 warp 经全局仲裁访问，主目标已达成**；剩旧 `system.rs` 统一 Memory 未拆、以及是否按 H4 做物理多端口改造 | `docs/memory/global_mem_controller_spec.md`；`src/gpu.rs` |
+| D2 | 内存上移 GPU 全局级（分支 design/memory-decouple） | 方向已确认；`src/gpu.rs` 由 GPU 顶层全局持 Memory、各 warp 经全局仲裁访问；**2026-12-04 进一步多端口化：内存模块暴露 16rw+7read 端口（`read_ports`/`write_ports`），GPU 逐周期按端口驱动** | `docs/memory/global_mem_controller_spec.md`；`src/gpu.rs`；`src/memory.rs` |
 | D3 | 停机（HLT/DONE）后 PC 行为 | ✅ 已定并实现：收尾拍 PC 保持、不再取指 | `src/system.rs` flush |
 | D4 | SYNC 语义 | ✅ **已定并实现（2026-12-03）**：warp 内执行到 SYNC → 前进 PC、锁 PC、关所有核使能、发 `sync_req`；所有工作 warp 都到 → `sync_release` 解锁所有 warp 的 PC 与使能。见 `docs/warp/sync_spec.md`；`src/gpu.rs` 栅栏 |
 | D5 | WCU 任务地址来源 / 坐标端口用途 | ✅ **已实现 2026-12-03（`src/gpu.rs` Wcu）**：`task` 上升沿→Work+`mem_en`+锁存 4 坐标寄存器（`set_coords` 写 4 核 ctx，作 MOV type 0011–0110 数据源）、`task_addr` 经 `w.pc=task_addr` 给 PC、`init` 1 拍脉冲触发 `bru.reset()+core.reset()` | `docs/warp/wcu_spec.md` §2/§3；`src/gpu.rs` |
@@ -92,7 +92,7 @@
 | H1 | GPU 顶层状态机（`docs/gpu_spec.md`） | **start/done 已定（G1）**：`start` 上升沿触发、`done` 寄存器输出（完成条件成立下沿置1、收到 start 下沿清0）；**剩**：idle/working 状态用内部寄存器、done 后回到 idle 等下一次 start（多 kernel 链在调度器内，GPU 顶层只做一次 start→done 交付） |
 | H2 | 核心 / BRU 任务复位 | ✅ **已定 2026-12-03（并入 G9）**：WCU 增 `core_init`（随 `br_init`）清 regfile/mask/status/stack_ctr，BRU 清收敛+调用栈；落 thread_core_spec §2.1 / bru_spec §2.1 |
 | H3 | 全局内存控制器完整端口表 | **已确认定稿**（2026-12-03）：16rw+7read 多端口蓝图落 `memory_spec.md` §2.5；剩仅：**物理多端口改造**（`src/memory.rs` 扩 16rw/7read）→ 归入 D2/H4，可选后续 | `docs/memory/memory_spec.md` §2.5 |
-| H4 | 内存芯片实际接口 | 控制器 23 端口 → 内存模块端口数/仲裁；`src/memory.rs` 目前仅单 `Memory` 需扩为多端口模型（**未拆线**，D2） |
+| H4 | 内存芯片实际接口 | ✅ **已实现 2026-12-04**：`src/memory.rs` 增 `RwPort`/`RdPort` + `read_ports`/`write_ports`（16rw+7read，同址写按端口号低者优先、读同址广播），`src/gpu.rs` 逐周期按端口驱动（取指 rd_0..3、数据 port_n=warp×4+core、调度器 rd_4..6） | `docs/memory/memory_spec.md` §2.5 |
 | H5 | 调度器发射细节（scheduler_spec §2.2/§3.3） | **task 脉冲（G7）、坐标→端口映射（G5）、空闲槽位=待机可派（G13）均已定**；剩读下一 kernel 的 6 寄存器/计数器复位节拍 |
 | H6 | 取指时序（warp_mem_if / memory_spec） | **已定（G8）：读/写/取指均当前时钟周期组合完成**；剩余相邻 block 切换拍在途读写是否丢弃待细说 |
 | H7 | SYNC / 原子（收口） | **SYNC 已定（2026-12-03，见 `docs/warp/sync_spec.md`）**：逻辑行为=warp 锁 PC/关使能/发 sync_req，全 warp 到齐则释放；**原子（G12/C2）本期不实现**；C1 读响应已定 |
@@ -105,7 +105,7 @@
 **已完成落码（2026-12-03）：** GPU 顶层设备 `src/gpu.rs`（Wcu/Scheduler/Warp/Gpu）—— D4 SYNC、D5 WCU 坐标+init、D6 调度器链条、G1 start/done、G9+H2 任务复位全部实现；CLI 新增 `gpu gpu` 显示设备内部状态。
 
 **待用户细说（决定后再写）：**
-1. **H3 每端口信号组成 —— 已确认定稿（memory_spec §2.5）**；D2/H4 物理多端口改造（可选后续）
+1. **H3 每端口信号组成 —— 已确认定稿（memory_spec §2.5）**；D2/H4 物理多端口 —— **已实现 2026-12-04（16rw+7read 端口化）**
 2. F4 Mermaid ・ F5 `dump_xlsx.py` 清理
 3. E1–E3 项目级接口 / 运行方式 / 验收标准
 

@@ -1,6 +1,8 @@
 //! 数据内存 —— 规格见 `docs/memory/memory_spec.md`。
 //!
-//! 当前为**同步、单周期、顺序访问**的软件模型：`read` 组合取值、`write` 覆盖写。
+//! 当前为**同步、单周期、顺序访问**的软件模型：`read` 组合取值、`write` 覆盖写；
+//! 另提供 **多端口接口**（`memory_spec.md` §2.5：16 读写 + 7 读，见 [`RwPort`]/[`RdPort`]
+//! 与 [`Memory::read_ports`]/[`Memory::write_ports`]），由 GPU 顶层逐周期驱动。
 //! 寻址粒度 / 响应时序 / 原子排队（P0/P1/P2 同地址行为）已在规格中列为待确认项，
 //! 此处按最简可行模型实现，后续按协议展开。
 //!
@@ -111,5 +113,77 @@ impl Memory {
         if be & 0b10 != 0 {
             self.write(addr.wrapping_add(1), ((wdata >> 16) & 0xFFFF) as u16);
         }
+    }
+}
+
+// ===== 多端口模型（`memory_spec.md` §2.5：16 读写 + 7 读） =====
+///
+/// 端口编号：`port_n = warp_w × 4 + core_c`，同址写按端口号低者优先
+/// （等价 warp `0>1>2>3`、warp 内核 `0>1>2>3`）。
+pub const N_RW_PORTS: usize = 16;
+/// 7 个读端口：`rd_0..rd_3` 为 4 个 warp 取指口，`rd_4..rd_6` 为调度器 3 个配置读口。
+pub const N_RD_PORTS: usize = 7;
+
+/// 一个读写端口（16 个之一）。
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RwPort {
+    pub addr: u32,
+    pub wdata: u32,
+    pub be: u8,
+    pub wen: bool,
+    pub valid: bool,
+}
+
+/// 一个读端口（7 个之一）。
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RdPort {
+    pub addr: u32,
+    pub ren: bool,
+    pub be: u8,
+    /// `true`=取指大端重组（`read32be`）；`false`=数据小端（`read32`）。
+    pub big_endian: bool,
+}
+
+impl Memory {
+    /// 单周期组合读：返回 16 个读写端口的读数据与 7 个读端口的读数据。
+    /// 所有端口同拍并行；同地址端口得到同一数据（天然广播）。
+    pub fn read_ports(
+        &self,
+        rwp: &[RwPort; N_RW_PORTS],
+        rdp: &[RdPort; N_RD_PORTS],
+    ) -> ([u32; N_RW_PORTS], [u32; N_RD_PORTS]) {
+        let mut rw = [0u32; N_RW_PORTS];
+        for (i, p) in rwp.iter().enumerate() {
+            if p.valid && !p.wen {
+                rw[i] = self.read32(p.addr, p.be);
+            }
+        }
+        let mut rd = [0u32; N_RD_PORTS];
+        for (j, p) in rdp.iter().enumerate() {
+            if p.ren {
+                rd[j] = if p.big_endian {
+                    self.read32be(p.addr, p.be)
+                } else {
+                    self.read32(p.addr, p.be)
+                };
+            }
+        }
+        (rw, rd)
+    }
+
+    /// 单周期写：仅 `valid && wen` 的端口写入。
+    /// **同址写按端口号低者优先**，其余静默丢弃（返回各端口是否真正写入）。
+    /// 读旧值应由调用方在同一拍先调用 [`Memory::read_ports`]。
+    pub fn write_ports(&mut self, rwp: &[RwPort; N_RW_PORTS]) -> [bool; N_RW_PORTS] {
+        let mut won = [false; N_RW_PORTS];
+        let mut written: Vec<u32> = Vec::new();
+        for (i, p) in rwp.iter().enumerate() {
+            if p.valid && p.wen && !written.contains(&p.addr) {
+                self.write32(p.addr, p.be, p.wdata);
+                written.push(p.addr);
+                won[i] = true;
+            }
+        }
+        won
     }
 }

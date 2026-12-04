@@ -7,8 +7,8 @@
 //! 这类请求在此被忽略（编译器不应生成）。
 
 use crate::bru::{BRU, BruCoreIn};
-use crate::memory::{Memory, BE_CORE, BE_FETCH};
-use crate::thread_core::{op, warp_thread_id, CycleOut, MemReq, ThreadCore, STATUS_NORMAL};
+use crate::memory::{Memory, RdPort, RwPort, BE_CORE, BE_FETCH, N_RD_PORTS, N_RW_PORTS};
+use crate::thread_core::{op, warp_thread_id, CycleOut, ThreadCore, STATUS_NORMAL};
 
 /// 本设备内 warp 槽位数（规格：4）。
 pub const NWARP: usize = 4;
@@ -196,9 +196,20 @@ impl Scheduler {
             return;
         }
         let a = self.list_base as u32;
-        let r0 = mem.read32(a, BE_FETCH); // 低=代码起始, 高=下一个 kernel 列表
-        let r1 = mem.read32(a + 2, BE_FETCH); // block_x, block_y
-        let r2 = mem.read32(a + 4, BE_FETCH); // grid_x, grid_y
+        // 调度器 3 个读口（rd_4..rd_6）：数据小端、be=11
+        let mut rdp = [RdPort::default(); N_RD_PORTS];
+        for j in 0..3 {
+            rdp[4 + j] = RdPort {
+                addr: a + (j as u32) * 2,
+                ren: true,
+                be: BE_FETCH,
+                big_endian: false,
+            };
+        }
+        let (_rw, rd) = mem.read_ports(&[RwPort::default(); N_RW_PORTS], &rdp);
+        let r0 = rd[4]; // 低=代码起始, 高=下一个 kernel 列表
+        let r1 = rd[5]; // block_x, block_y
+        let r2 = rd[6]; // grid_x, grid_y
         self.cfg[0] = r0 as u16;
         self.cfg[1] = (r0 >> 16) as u16;
         self.cfg[2] = r1 as u16;
@@ -407,66 +418,70 @@ impl Gpu {
             }
         }
 
-        // 4) 取指 + 执行
+        // 4) 取指（走 7 个读端口中的 rd_0..rd_3，单周期组合读）+ 执行
         let mut instrs = [0u32; NWARP];
         let mut outs: [[CycleOut; NCORE]; NWARP] = [[CycleOut::default(); NCORE]; NWARP];
+        let mut active_flags = [false; NWARP];
         for k in 0..NWARP {
-            let active = self.warps[k].wcu.state == WcuState::Work
+            active_flags[k] = self.warps[k].wcu.state == WcuState::Work
                 && !self.warps[k].freeze
                 && self.warps[k].wcu.mem_en;
-            instrs[k] = if active {
-                (self.mem.read32be(self.warps[k].pc as u32, BE_FETCH)) >> 8
-            } else {
-                0
-            };
-            if active {
+        }
+        let mut fetch_ports = [RdPort::default(); N_RD_PORTS];
+        for k in 0..NWARP {
+            if active_flags[k] {
+                fetch_ports[k] = RdPort {
+                    addr: self.warps[k].pc as u32,
+                    ren: true,
+                    be: BE_FETCH,
+                    big_endian: true,
+                };
+            }
+        }
+        let (_rw_f, rd_f) = self.mem.read_ports(&[RwPort::default(); N_RW_PORTS], &fetch_ports);
+        for k in 0..NWARP {
+            instrs[k] = if active_flags[k] { rd_f[k] >> 8 } else { 0 };
+            if active_flags[k] {
                 for c in 0..NCORE {
                     outs[k][c] = self.warps[k].cores[c].cycle(self.warps[k].en[c], instrs[k]);
                 }
             }
         }
 
-        // 5) 收集内存请求（warp 内：同地址普通写只取低索引核；读不仲裁）
-        let mut mem_reads: Vec<(usize, usize, MemReq)> = Vec::new();
-        let mut mem_writes: Vec<(usize, MemReq)> = Vec::new();
+        // 5) 构造 16 个读写端口请求：port_n = warp w × 4 + core c
+        let mut rwp = [RwPort::default(); N_RW_PORTS];
         for k in 0..NWARP {
             if self.warps[k].wcu.state != WcuState::Work || self.warps[k].freeze {
                 continue;
             }
-            let mut seen_addr: Vec<u32> = Vec::new();
             for c in 0..NCORE {
                 let m = outs[k][c].mem;
-                if m.valid && m.is_write {
-                    if !seen_addr.contains(&m.addr) {
-                        seen_addr.push(m.addr);
-                        mem_writes.push((k, m));
-                    }
-                }
-                if m.valid && m.is_read {
-                    mem_reads.push((k, c, m));
+                if m.valid && (m.is_write || m.is_read) {
+                    rwp[k * NCORE + c] = RwPort {
+                        addr: m.addr,
+                        wdata: m.wdata as u32,
+                        be: BE_CORE,
+                        wen: m.is_write,
+                        valid: true,
+                    };
                 }
             }
         }
 
-        // 6) 全局内存：先读（旧值），后写（全局同址普通写按 warp 优先级 0>1>2>3 只取一个）
-        let mut rdvals: Vec<(usize, usize, u8, u16)> = Vec::new();
-        for (k, c, m) in &mem_reads {
-            let v = self.mem.read32(m.addr, BE_CORE);
-            rdvals.push((*k, *c, m.dst, (v & 0xFFFF) as u16));
-        }
-        {
-            let mut written: Vec<u32> = Vec::new();
-            for k in 0..NWARP {
-                for (wk, m) in &mem_writes {
-                    if *wk == k && !written.contains(&m.addr) {
-                        self.mem.write32(m.addr, BE_CORE, m.wdata as u32);
-                        written.push(m.addr);
-                    }
+        // 6) 多端口内存单周期：先读（旧值，同址端口广播），后写（同址写按端口号低者优先）
+        let (rwdata, _rd) = self.mem.read_ports(&rwp, &[RdPort::default(); N_RD_PORTS]);
+        self.mem.write_ports(&rwp);
+        for k in 0..NWARP {
+            if self.warps[k].wcu.state != WcuState::Work || self.warps[k].freeze {
+                continue;
+            }
+            for c in 0..NCORE {
+                let m = outs[k][c].mem;
+                if m.valid && m.is_read {
+                    let d = (rwdata[k * NCORE + c] & 0xFFFF) as u16;
+                    self.warps[k].cores[c].apply_load(m.dst, d);
                 }
             }
-        }
-        for (k, c, dst, val) in &rdvals {
-            self.warps[*k].cores[*c].apply_load(*dst, *val);
         }
 
         // 7) 每 warp 收尾：SYNC 检测、BRU、PC 更新

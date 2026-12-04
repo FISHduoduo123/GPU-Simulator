@@ -2,7 +2,7 @@
 
 > 一句话作用：把「`start` → 派发 → 执行 → 同步 → 完成」整条 GPU 设备级流水讲清楚，供实现与对图。
 >
-> 对应实现：`src/gpu.rs`（`Gpu / Wcu / Warp / Scheduler`）；图：`docs/diagrams/architecture_gpu.mmd`、`docs/diagrams/execution_flow_gpu.mmd`。
+> 对应实现：`src/gpu.rs`（`Gpu / Wcu / Warp / Scheduler`）；图：`docs/diagrams/architecture_gpu.mmd`（架构 + 执行流，单文件）。
 > 与本文件相互支撑的规格：`gpu_spec.md`、`scheduler_spec.md`、`warp/wcu_spec.md`、`warp/sync_spec.md`。
 
 - 模块：GPU 顶层
