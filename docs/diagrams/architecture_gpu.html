@@ -22,30 +22,7 @@
       var(--bg);
     color:var(--ink); overflow:hidden;
   }
-  header{
-    position:fixed; inset:0 0 auto 0; height:64px; z-index:50;
-    display:flex; align-items:center; gap:14px; padding:0 20px;
-    background:rgba(255,255,255,.78); backdrop-filter:blur(10px);
-    border-bottom:1px solid var(--line);
-  }
-  header .brand{font-weight:800; letter-spacing:.2px; font-size:16px}
-  header .brand b{color:var(--sched)}
-  header .sub{color:var(--muted); font-size:12.5px}
-  header .spacer{flex:1}
-  .btn{
-    border:1px solid var(--line); background:#fff; color:var(--ink);
-    padding:7px 12px; border-radius:10px; font-size:12.5px; cursor:pointer;
-    box-shadow:0 1px 2px rgba(15,23,42,.04); transition:.15s;
-  }
-  .btn:hover{border-color:#c7d2fe; color:#1d4ed8; transform:translateY(-1px)}
-  .btn.primary{background:#1d4ed8; color:#fff; border-color:#1d4ed8}
-  .btn.primary:hover{background:#1e40af; color:#fff}
-  .legend{display:flex; align-items:center; gap:8px; flex-wrap:wrap; font-size:11px; color:var(--muted)}
-  .legend b{color:#334155; font-weight:750; margin-right:2px}
-  .legend span{display:inline-flex; align-items:center; background:#fff; border:1px solid var(--line); border-radius:999px; padding:3px 9px; box-shadow:0 1px 2px rgba(15,23,42,.04)}
-  .legend i{display:inline-block; width:9px; height:9px; border-radius:3px; margin-right:4px; vertical-align:-1px}
-
-  #stage{position:fixed; inset:64px 0 0 0; cursor:grab; overflow:hidden}
+    #stage{position:fixed; inset:0; cursor:grab; overflow:hidden}
   #stage.dragging{cursor:grabbing}
   #world{position:absolute; transform-origin:0 0; will-change:transform}
   svg#links{position:absolute; left:0; top:0; overflow:visible; z-index:1}
@@ -91,7 +68,7 @@
 
   /* detail drawer */
   #drawer{
-    position:fixed; top:64px; right:0; width:380px; height:calc(100% - 64px); z-index:60;
+    position:fixed; top:0; right:0; width:380px; height:100%; z-index:60;
     background:rgba(255,255,255,.96); backdrop-filter:blur(12px);
     border-left:1px solid var(--line); box-shadow:-12px 0 40px rgba(15,23,42,.08);
     transform:translateX(105%); transition:transform .22s ease; padding:18px 18px 28px; overflow:auto;
@@ -107,41 +84,9 @@
   #drawer .notes{margin-top:12px; font-size:11.6px; color:#475569; line-height:1.55}
   #drawer .notes li{margin:4px 0}
 
-  /* flow bar */
-  #flowbar{
-    position:fixed; left:50%; bottom:18px; transform:translateX(-50%); z-index:70;
-    display:none; align-items:center; gap:12px; max-width:min(900px,92vw);
-    background:#0f172a; color:#e2e8f0; border-radius:14px; padding:10px 14px;
-    box-shadow:0 20px 50px rgba(15,23,42,.35); font-size:12.5px;
-  }
-  #flowbar.show{display:flex}
-  #flowbar .txt{line-height:1.45}
-  #flowbar .step{font-size:10.5px; color:#93c5fd; font-weight:700; letter-spacing:.4px}
-  #flowbar button{border:none; border-radius:9px; padding:7px 11px; font-size:12px; cursor:pointer}
-  #flowbar .next{background:#3b82f6; color:#fff; font-weight:700}
-  #flowbar .stop{background:#1e293b; color:#cbd5e1}
-  .hint{position:fixed; left:50%; bottom:14px; transform:translateX(-50%); z-index:20;
-    font-size:11px; color:#94a3b8; background:rgba(255,255,255,.7); padding:4px 10px; border-radius:999px; border:1px solid var(--line)}
-</style>
+  </style>
 </head>
 <body>
-<header>
-  <div class="brand">GPU <b>模拟器</b></div>
-  <div class="sub">架构总览 · 调度器 / 4×warp / 全局内存 / SYNC</div>
-  <div class="spacer"></div>
-  <div class="legend"><b>图例</b>
-    <span><i style="background:var(--ext)"></i>GPU 边界</span>
-    <span><i style="background:var(--sched)"></i>调度器</span>
-    <span><i style="background:var(--warp)"></i>warp</span>
-    <span><i style="background:var(--wcu)"></i>WCU</span>
-    <span><i style="background:var(--bru)"></i>BRU/PC</span>
-    <span><i style="background:var(--core)"></i>线程核</span>
-    <span><i style="background:var(--memctl)"></i>内存控制器</span>
-    <span><i style="background:var(--mem)"></i>显存</span>
-    <span><i style="background:var(--sync)"></i>SYNC</span>
-  </div>
-  <button class="btn" id="btnReset">重置视图</button>
-  <button class="btn primary" id="btnFlow">▶ 执行流</button>
 </header>
 
 <div id="stage">
@@ -162,16 +107,7 @@
   <ul class="notes" id="dNotes"></ul>
 </aside>
 
-<div id="flowbar">
-  <div>
-    <div class="step" id="fStep">执行流</div>
-    <div class="txt" id="fText"></div>
-  </div>
-  <button class="next" id="fNext">下一步</button>
-  <button class="stop" id="fStop">停止</button>
 </div>
-
-<div class="hint">滚轮缩放 · 拖拽平移 · 点击节点看详情</div>
 
 <script>
 const W = 1720, H = 1330;
@@ -388,7 +324,6 @@ function fit(){
 }
 window.addEventListener('resize', fit);
 fit();
-document.getElementById('btnReset').onclick = fit;
 // robust zoom (recompute both axes)
 stage.addEventListener('wheel', e=>{
   e.preventDefault();
@@ -403,33 +338,6 @@ window.addEventListener('mousemove', e=>{ if(!drag)return; moved++; tx=e.clientX
 window.addEventListener('mouseup', ()=>{ drag=false; stage.classList.remove('dragging'); });
 stage.addEventListener('click', e=>{ if(moved>4){ e.stopPropagation(); } }, true);
 
-// ---- 执行流 ----
-const FLOW = [
-  { t:'① start 上升沿：GPU 进入工作，用 cfg_addr 读 kernel 表。', ids:['ext','sched','memctl','mem'] },
-  { t:'② 调度器读 3×32bit → 拆 6 个寄存器（code/next/block/grid）。', ids:['sched','memctl','mem'] },
-  { t:'③ 逐周期派发 block：待机槽位收到 task + task_addr + 坐标。', ids:['sched','warp0','warp1','warp2','warp3'] },
-  { t:'④ WCU 启动：mem_en 打开、锁存坐标；init 复位 BRU 与 4 核。', ids:['warp0','warp1','warp2','warp3','wcu'] },
-  { t:'⑤ 取指 + 4 核锁步执行（PC +2 / 分支由 BRU 接管）。', ids:['warp0','warp1','warp2','warp3','core'] },
-  { t:'⑥ 访存经 warp 内仲裁 → 全局内存控制器 → 统一内存。', ids:['warp0','warp1','warp2','warp3','memctl','mem'] },
-  { t:'⑦ SYNC：全部 warp 到齐后一起放行。', ids:['sync','warp0','warp1','warp2','warp3'] },
-  { t:'⑧ 全 kernel 完成、无后续链（next=0）→ done 寄存器置 1。', ids:['ext','sched'] },
-];
-let fi=-1, flowOn=false;
-const fbar=document.getElementById('flowbar'), ftext=document.getElementById('fText'),
-      fstep=document.getElementById('fStep'), fnext=document.getElementById('fNext');
-function clearHL(){ document.querySelectorAll('.node').forEach(n=>n.classList.remove('hl','dim')); }
-function showFlow(i){
-  clearHL();
-  if(i<0){ fbar.classList.remove('show'); flowOn=false; document.getElementById('btnFlow').textContent='▶ 执行流'; return; }
-  if(i>=FLOW.length){ ftext.textContent='执行流演示结束。'; fstep.textContent='结束'; fbar.classList.add('show'); return; }
-  const s=FLOW[i];
-  document.querySelectorAll('.node').forEach(n=>n.classList.add('dim'));
-  s.ids.forEach(id=>{ const e=document.getElementById(id); if(e){ e.classList.remove('dim'); e.classList.add('hl'); } });
-  fstep.textContent=`执行流 ${i+1}/${FLOW.length}`; ftext.textContent=s.t; fbar.classList.add('show');
-}
-document.getElementById('btnFlow').onclick=()=>{ fi=0; flowOn=true; document.getElementById('btnFlow').textContent='▶ 执行中'; showFlow(fi); };
-fnext.onclick=()=>{ if(!flowOn)return; fi++; if(fi>=FLOW.length){ showFlow(FLOW.length); flowOn=false; document.getElementById('btnFlow').textContent='▶ 执行流'; } else showFlow(fi); };
-document.getElementById('fStop').onclick=()=>{ fi=-1; flowOn=false; clearHL(); fbar.classList.remove('show'); document.getElementById('btnFlow').textContent='▶ 执行流'; };
 </script>
 </body>
 </html>
