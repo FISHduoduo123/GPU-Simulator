@@ -71,9 +71,14 @@ GPU/
 
 ## 文档
 
+[![GPU 架构总览（点击打开交互式版）](docs/diagrams/architecture_gpu.png)](docs/diagrams/architecture_gpu.html)
+
+> 上图是静态预览；**点击图片**打开交互式版本（滚轮缩放 / 拖拽平移 / 点击节点看详情 / 8 步执行流演示）。
+
 - [`docs/指令集表.md`](docs/指令集表.md) — 24bit 指令集权威字段表（每条指令的编码与字段含义）
 - [`docs/gpu_spec.md`](docs/gpu_spec.md) — GPU 顶层端口（`start`/`done`/`cfg_addr`）与内部装配
 - [`docs/gpu_workflow.md`](docs/gpu_workflow.md) — **GPU 工作流（完整优化版）**：`start`→派发→执行→同步→完成 的整条流水
 - 架构/执行流图（**单文件、已配色区分模块**）：[`docs/diagrams/architecture_gpu.mmd`](docs/diagrams/architecture_gpu.mmd)（①模块架构 ②周期级执行流）
+- 交互式架构浏览（Archify 风格、自包含 HTML）：[`docs/diagrams/architecture_gpu.html`](docs/diagrams/architecture_gpu.html)（缩放/平移/点击节点看详情/8 步执行流演示，直接用浏览器打开）
 - 顶层索引：`docs/PROJECT_STATUS.md`（交接框架 + 文档指针）、`docs/coding_roadmap.md`（编码就绪清单）、`docs/open_items.md`（架构待办总表 A–E）
 - `docs/` 下另有各模块规格（core / warp / memory）与 Mermaid 架构图（`docs/diagrams/`）

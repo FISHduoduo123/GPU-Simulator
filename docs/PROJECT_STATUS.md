@@ -42,6 +42,8 @@
 | `docs/diagrams/architecture_bru_flow.mmd` | Mermaid 视图：BRU 逻辑流程 |
 | `docs/gpu_workflow.md` | **GPU 工作流（完整优化版）**：`start`→派发→执行→同步→完成 整条设备级流水 + G 系规则速查 |
 | `docs/diagrams/architecture_gpu.mmd` | Mermaid 视图（**单文件，已配色**）：GPU 顶层架构 **+ 周期级执行流**（①模块架构 ②每周期状态机） |
+| `docs/diagrams/architecture_gpu.html` | **交互式架构图（自包含 HTML，Archify 风格）**：浏览器直接打开，缩放/平移/点击详情/执行流演示 |
+| `docs/diagrams/architecture_gpu.png` | 架构图静态预览（无头 Edge 渲染，README 内嵌显示） |
 > 每份文档自带「变更记录」，修订沿革以该文档为准。
 
 ## 3. 工程文件
@@ -113,4 +115,6 @@
 - 2026-12-03：**G 系待办闭合**（G1 start 上升沿/done 寄存器、G2 block 0 基计数、G3 链尾哨兵=0、G4 先判后派、G5 WCU 坐标寄存器、G6 block=warp 线程匹配、G7 task 上升沿脉冲、G8 读/取指当前周期、G9+H2 task 复位 init 脉冲、G10 读返回端口路由、G11 调度器读同策略、G13 编译器铺满）；**原子 G12/C2 与对齐 C3/G2 本期不实现**；**SYNC 添加规格（D4/H7，`docs/warp/sync_spec.md`，逻辑行为不落电路）**。
 - 2026-12-03（追加）：**GPU 顶层已实现**（`src/gpu.rs`：全局调度器 + 4 warp 槽位（4 核+BRU+PC+WCU）+ 全局内存仲裁 + SYNC 栅栏；`start` 上升沿 / `done` 寄存器；冒烟 6 周期跑通 PUSH/POP/DONE）。**新增 `docs/gpu_workflow.md`（工作流完整优化版）与详图** `docs/diagrams/architecture_gpu.mmd`。
 - 2026-12-04：**内存真·多端口化**——`src/memory.rs` 增 `RwPort`/`RdPort` 与 `read_ports`/`write_ports`（16rw+7read，同址写按端口号低者优先、读同址广播）；`src/gpu.rs` 逐周期按端口驱动（取指 rd_0..3、数据 port_n=warp×4+core、调度器 rd_4..6），demo 行为不变。**架构/执行流图加配色**（`docs/diagrams/*.mmd`）。
+- 2026-12-04：新增**交互式架构图** `docs/diagrams/architecture_gpu.html`（自包含 HTML，Archify 风格：缩放/平移/点击节点详情抽屉/8 步执行流高亮演示）；README 与本文件 §2 已登记。
+- 2026-12-04：README 内嵌 **架构图静态预览** `docs/diagrams/architecture_gpu.png`（无头 Edge 渲染截屏），点击图片跳转交互式 HTML。
 - 2026-12-03（追加）：**待落码待办闭环**——D4 SYNC、D5 WCU 坐标+init、D6 调度器链条、G1 start/done、G9+H2 任务复位均已实现（`src/gpu.rs`）；修复 SYNC 进入时 PC 前进；**CLI 新增 `gpu gpu` 子命令**逐周期打印调度器/每 warp(WCU·PC·BRU·每核)内部状态（`src/main.rs`）；README/open_items 同步。

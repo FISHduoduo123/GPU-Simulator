@@ -1,0 +1,435 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>GPU 模拟器 · 架构总览</title>
+<style>
+  :root{
+    --bg:#f5f7fb; --panel:#ffffff; --ink:#0f172a; --muted:#64748b; --line:#e2e8f0;
+    --ext:#64748b; --sched:#3b82f6; --warp:#f59e0b; --wcu:#eab308;
+    --bru:#f97316; --pc:#fb7185; --core:#10b981; --memctl:#8b5cf6;
+    --mem:#06b6d4; --sync:#ef4444; --gpubox:#3b82f6;
+    --shadow:0 10px 30px rgba(15,23,42,.08);
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%}
+  body{
+    font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    background:
+      radial-gradient(1200px 600px at 10% -10%, #e8f0ff 0%, transparent 55%),
+      radial-gradient(1000px 500px at 110% 0%, #e6fffb 0%, transparent 50%),
+      var(--bg);
+    color:var(--ink); overflow:hidden;
+  }
+  header{
+    position:fixed; inset:0 0 auto 0; height:64px; z-index:50;
+    display:flex; align-items:center; gap:14px; padding:0 20px;
+    background:rgba(255,255,255,.78); backdrop-filter:blur(10px);
+    border-bottom:1px solid var(--line);
+  }
+  header .brand{font-weight:800; letter-spacing:.2px; font-size:16px}
+  header .brand b{color:var(--sched)}
+  header .sub{color:var(--muted); font-size:12.5px}
+  header .spacer{flex:1}
+  .btn{
+    border:1px solid var(--line); background:#fff; color:var(--ink);
+    padding:7px 12px; border-radius:10px; font-size:12.5px; cursor:pointer;
+    box-shadow:0 1px 2px rgba(15,23,42,.04); transition:.15s;
+  }
+  .btn:hover{border-color:#c7d2fe; color:#1d4ed8; transform:translateY(-1px)}
+  .btn.primary{background:#1d4ed8; color:#fff; border-color:#1d4ed8}
+  .btn.primary:hover{background:#1e40af; color:#fff}
+  .legend{display:flex; align-items:center; gap:8px; flex-wrap:wrap; font-size:11px; color:var(--muted)}
+  .legend b{color:#334155; font-weight:750; margin-right:2px}
+  .legend span{display:inline-flex; align-items:center; background:#fff; border:1px solid var(--line); border-radius:999px; padding:3px 9px; box-shadow:0 1px 2px rgba(15,23,42,.04)}
+  .legend i{display:inline-block; width:9px; height:9px; border-radius:3px; margin-right:4px; vertical-align:-1px}
+
+  #stage{position:fixed; inset:64px 0 0 0; cursor:grab; overflow:hidden}
+  #stage.dragging{cursor:grabbing}
+  #world{position:absolute; transform-origin:0 0; will-change:transform}
+  svg#links{position:absolute; left:0; top:0; overflow:visible; z-index:1}
+  svg#labels{position:absolute; left:0; top:0; overflow:visible; z-index:3; pointer-events:none}
+  .node{
+    position:absolute; z-index:2; background:var(--panel); border-radius:16px;
+    border:1px solid var(--line); box-shadow:var(--shadow);
+    padding:14px 16px; transition:box-shadow .18s, opacity .18s, transform .18s;
+    cursor:pointer;
+  }
+  .node:hover{box-shadow:0 16px 38px rgba(15,23,42,.14); transform:translateY(-1px)}
+  .node .head{display:flex; align-items:center; gap:8px; margin-bottom:6px}
+  .node .chip{width:10px; height:10px; border-radius:3px; flex:none}
+    .node h3{margin:0; font-size:15px; font-weight:750; letter-spacing:.2px}
+  .node .kicker{color:var(--muted); font-size:12px; margin:-2px 0 10px 18px}
+  .node .body{font-size:12.3px; line-height:1.62; color:#334155}
+  .node .body .tag{
+    display:inline-block; font-size:10.5px; font-weight:700; color:#1e293b;
+    background:#f1f5f9; border:1px solid #e2e8f0; border-radius:6px;
+    padding:1px 5px; margin-right:4px;
+  }
+  .node.ext{border-top:3px solid var(--ext)}
+  .node.sched{border-top:3px solid var(--sched)}
+  .node.warp{border-top:3px solid var(--warp); background:#fffdf6}
+  .node.memctl{border-top:3px solid var(--memctl)}
+  .node.mem{border-top:3px solid var(--mem)}
+  .node.sync{border-top:3px solid var(--sync); background:#fff7f7}
+  .node.gpubox{background:rgba(59,130,246,.05); border:2px dashed #93c5fd; box-shadow:none; pointer-events:none; z-index:0; border-radius:22px}
+  .node.gpubox h3{color:#1d4ed8; font-size:15px}
+
+  .warp .grid{display:grid; grid-template-columns:1fr 1fr 1fr; gap:7px; margin-top:10px}
+  .mini{border:1px solid #e5e7eb; border-radius:11px; padding:7px 8px; background:#fff; box-shadow:0 1px 2px rgba(15,23,42,.03)}
+    .mini .t{font-size:11.5px; font-weight:750; display:flex; align-items:center; gap:6px}
+  .mini .d{font-size:10.8px; color:var(--muted); margin-top:3px; line-height:1.45}
+  .cores{display:grid; grid-template-columns:repeat(2,1fr); gap:8px; margin-top:8px}
+  .core{border:1px solid #a7f3d0; background:#ecfdf5; border-radius:10px; padding:11px 8px; min-height:64px; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:3px}
+  .core .n{font-size:16px; font-weight:800; color:#065f46; letter-spacing:.3px}
+  .core .x{font-size:11.5px; color:#047857}
+
+  .badge{display:inline-block; font-size:10px; font-weight:700; padding:1px 6px; border-radius:999px; background:#eef2ff; color:#3730a3; margin-left:auto}
+  .node.hl{outline:3px solid #93c5fd; outline-offset:2px; box-shadow:0 18px 44px rgba(29,78,216,.22)}
+  .node.dim{opacity:.32; filter:saturate(.6)}
+
+  /* detail drawer */
+  #drawer{
+    position:fixed; top:64px; right:0; width:380px; height:calc(100% - 64px); z-index:60;
+    background:rgba(255,255,255,.96); backdrop-filter:blur(12px);
+    border-left:1px solid var(--line); box-shadow:-12px 0 40px rgba(15,23,42,.08);
+    transform:translateX(105%); transition:transform .22s ease; padding:18px 18px 28px; overflow:auto;
+  }
+  #drawer.open{transform:none}
+  #drawer .top{display:flex; align-items:center; gap:10px; margin-bottom:10px}
+  #drawer .top h2{margin:0; font-size:16px}
+  #drawer .close{margin-left:auto; border:none; background:#f1f5f9; width:30px; height:30px; border-radius:9px; cursor:pointer; font-size:15px}
+  #drawer .desc{font-size:12.5px; color:#334155; line-height:1.6; margin-bottom:12px}
+  #drawer table{width:100%; border-collapse:collapse; font-size:11.8px}
+  #drawer td{border-top:1px solid var(--line); padding:7px 4px; vertical-align:top}
+  #drawer td:first-child{color:var(--muted); width:38%; font-weight:650}
+  #drawer .notes{margin-top:12px; font-size:11.6px; color:#475569; line-height:1.55}
+  #drawer .notes li{margin:4px 0}
+
+  /* flow bar */
+  #flowbar{
+    position:fixed; left:50%; bottom:18px; transform:translateX(-50%); z-index:70;
+    display:none; align-items:center; gap:12px; max-width:min(900px,92vw);
+    background:#0f172a; color:#e2e8f0; border-radius:14px; padding:10px 14px;
+    box-shadow:0 20px 50px rgba(15,23,42,.35); font-size:12.5px;
+  }
+  #flowbar.show{display:flex}
+  #flowbar .txt{line-height:1.45}
+  #flowbar .step{font-size:10.5px; color:#93c5fd; font-weight:700; letter-spacing:.4px}
+  #flowbar button{border:none; border-radius:9px; padding:7px 11px; font-size:12px; cursor:pointer}
+  #flowbar .next{background:#3b82f6; color:#fff; font-weight:700}
+  #flowbar .stop{background:#1e293b; color:#cbd5e1}
+  .hint{position:fixed; left:50%; bottom:14px; transform:translateX(-50%); z-index:20;
+    font-size:11px; color:#94a3b8; background:rgba(255,255,255,.7); padding:4px 10px; border-radius:999px; border:1px solid var(--line)}
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">GPU <b>模拟器</b></div>
+  <div class="sub">架构总览 · 调度器 / 4×warp / 全局内存 / SYNC</div>
+  <div class="spacer"></div>
+  <div class="legend"><b>图例</b>
+    <span><i style="background:var(--ext)"></i>GPU 边界</span>
+    <span><i style="background:var(--sched)"></i>调度器</span>
+    <span><i style="background:var(--warp)"></i>warp</span>
+    <span><i style="background:var(--wcu)"></i>WCU</span>
+    <span><i style="background:var(--bru)"></i>BRU/PC</span>
+    <span><i style="background:var(--core)"></i>线程核</span>
+    <span><i style="background:var(--memctl)"></i>内存控制器</span>
+    <span><i style="background:var(--mem)"></i>显存</span>
+    <span><i style="background:var(--sync)"></i>SYNC</span>
+  </div>
+  <button class="btn" id="btnReset">重置视图</button>
+  <button class="btn primary" id="btnFlow">▶ 执行流</button>
+</header>
+
+<div id="stage">
+  <div id="world">
+    <svg id="links"></svg>
+    <svg id="labels"></svg>
+  </div>
+</div>
+
+<aside id="drawer">
+  <div class="top">
+    <h2 id="dTitle">详情</h2>
+    <span id="dChip" class="badge" style="display:none"></span>
+    <button class="close" id="dClose">✕</button>
+  </div>
+  <div class="desc" id="dDesc"></div>
+  <table id="dTable"></table>
+  <ul class="notes" id="dNotes"></ul>
+</aside>
+
+<div id="flowbar">
+  <div>
+    <div class="step" id="fStep">执行流</div>
+    <div class="txt" id="fText"></div>
+  </div>
+  <button class="next" id="fNext">下一步</button>
+  <button class="stop" id="fStop">停止</button>
+</div>
+
+<div class="hint">滚轮缩放 · 拖拽平移 · 点击节点看详情</div>
+
+<script>
+const W = 1720, H = 1330;
+const NODES = [
+  { id:'gpubox', cls:'gpubox', x:16, y:38, w:1688, h:966, title:'GPU 芯片（片上 SoC）', kicker:'外框以内 = GPU 片上部分', body:'' },
+  { id:'ext', cls:'ext', x:40, y:72, w:480, h:250, title:'外部接口', kicker:'GPU 边界',
+    body:'<span class="tag">start 入·1b</span>上升沿启动<br><span class="tag">cfg_addr 入·16b</span>kernel 表基址<br><span class="tag">done 出·1b</span>寄存器输出' },
+  { id:'sched', cls:'sched', x:560, y:72, w:1120, h:250, title:'全局调度器 Scheduler', kicker:'block → 4 个 warp 槽位',
+    body:'<b>3 个读口</b>读 kernel 表，拆成 6 个 16bit 寄存器：<br>'
+        +'<span class="tag">cfg0</span>code_start <span class="tag">cfg1</span>next '
+        +'<span class="tag">cfg2</span>block_x <span class="tag">cfg3</span>block_y '
+        +'<span class="tag">cfg4</span>grid_x <span class="tag">cfg5</span>grid_y<br>'
+        +'2 个计数器 <b>cnt_x / cnt_y</b> 按行（row-major）遍历 block；'
+        +'每周期先判断→再派发→下沿更新。' },
+  { id:'sync', cls:'sync', x:40, y:682, w:1640, h:96, title:'SYNC · 跨 warp 同步栅栏', kicker:'逻辑行为（代码模拟）',
+    body:'到 SYNC 的 warp 锁 PC、关全部核使能、置 <span class="tag">sync_req</span>；所有工作 warp 到齐 → <span class="tag">sync_release</span> 解锁全部 warp 的 PC 与使能。' },
+  { id:'memctl', cls:'memctl', x:40, y:806, w:1640, h:150, title:'全局内存控制器', kicker:'16 读写 + 7 读',
+    body:'<b>16 读写口</b> = 4 warp × 4 核；<b>7 读口</b> = 4 取指 + 3 调度器。<br>'
+        +'同址写按 warp 0&gt;1&gt;2&gt;3、核 0&gt;1&gt;2&gt;3 只取最高优先级；同址读广播；同拍同址读写读<b>旧值</b>。' },
+  { id:'mem', cls:'mem', x:40, y:1100, w:1640, h:180, title:'显存 VRAM（片外）', kicker:'64KB · 16bit 单元 · 通过显存总线接入 GPU',
+    body:'数据 + 指令同源；指令 24bit 大端存 2 个单元。<br>'
+        +'kernel 表每项 <b>6 半字</b>：code / next / block_x / block_y / grid_x / grid_y；<span class="tag">next=0</span> 为链尾。' }
+];
+
+// ---- warp 槽位 ----
+const warpX = [40, 455, 870, 1285], warpY = 352, warpW = 395, warpH = 300;
+for (let k=0;k<4;k++){
+  const bx = warpX[k]*1, by=warpY, bw=warpW, bh=warpH;
+  NODES.push({
+    id:'warp'+k, cls:'warp', x:bx, y:by, w:bw, h:bh,
+    title:`Warp 槽位 ${k}`, kicker:`4 核锁步 · warp_id = 0x${((k>>1)<<8|(k&1)).toString(16).padStart(4,'0')}`,
+    body:`<div class="grid">
+      <div class="mini" data-detail="wcu"><div class="t"><span class="chip" style="background:var(--wcu)"></span>WCU</div><div class="d">task→工作 / init / 4 坐标寄存器</div></div>
+      <div class="mini" data-detail="pc"><div class="t"><span class="chip" style="background:var(--pc)"></span>PC</div><div class="d">+2 顺延 / 跳转 mux</div></div>
+      <div class="mini" data-detail="bru"><div class="t"><span class="chip" style="background:var(--bru)"></span>BRU</div><div class="d">收敛栈 / 调用栈 / 使能</div></div>
+    </div>
+    <div class="cores">
+      ${[0,1,2,3].map(c=>`<div class="core" data-detail="core"><div class="n">C${c}</div><div class="x">线程核</div></div>`).join('')}
+    </div>`
+  });
+}
+
+// ---- detail 数据 ----
+const DETAIL = {
+  ext:{ title:'外部接口（GPU 边界）', chip:'外部', desc:'GPU 的对外控制信号：启动、kernel 表基址、完成。', rows:[
+    ['start','输入 1bit。上升沿触发一次启动（读 kernel 表并开始派发）。'],
+    ['cfg_addr','输入 16bit。指向内存中的 block 配置列表（kernel 表基址）。'],
+    ['done','输出 1bit。完成条件成立后的下个上升沿置 1；下一次 start 上升沿清零。'],
+  ], notes:['start 只在 idle 态有效；done 为寄存器输出，不是组合电平。'] },
+  sched:{ title:'全局调度器 Scheduler', chip:'调度', desc:'从内存读 kernel 配置，把 block 按行发给 4 个 warp 槽位。', rows:[
+    ['读配置','3 个读口 addr/addr+2/addr+4 → 3×32bit → 拆 6×16bit 寄存器。'],
+    ['cfg0..cfg5','code_start / next / block_x / block_y / grid_x / grid_y。'],
+    ['遍历','cnt_x/cnt_y 按行（row-major）遍历 block_x×block_y 个 block。'],
+    ['派发','看槽位 WCU 是否待机，待机则发一个任务包 task(1拍)+task_addr+坐标。'],
+    ['链式 kernel','cfg1≠0 → 读下一 kernel 表继续；cfg1==0 → 可置 done。'],
+  ], notes:['1 block = 1 warp = 4 线程核固定；block 数量由编译器按 warp 线程数算好。'] },
+  wcu:{ title:'WCU · warp 控制单元', chip:'控制', desc:'管理本 warp 的工作/待机状态，锁存坐标寄存器，并在任务启动时发 init 脉冲。', rows:[
+    ['状态机','待机 ⇄ 工作；复位=待机。'],
+    ['task','上升沿（1 拍脉冲）→ 进入工作、mem_en=1、锁存 4 个坐标寄存器。'],
+    ['init','1 拍脉冲 → BRU 清收敛/调用栈并全使能；4 核清内部状态。'],
+    ['结束','4 核 status 全部 ≠00 → 回待机、mem_en=0。'],
+    ['坐标输出','wcu_block_x/y、wcu_grid_x/y 由寄存器驱动，作 MOV type 0011–0110 数据源。'],
+  ], notes:['task_addr 原样给 PC（kernel 入口地址）。'] },
+  pc:{ title:'PC · 程序计数器', chip:'控制', desc:'每条指令占 2 个半字，PC 按半字地址 +2 顺延。', rows:[
+    ['位宽','16bit；异步复位 0；jump_req=1 取跳转地址，否则 +2，溢出回绕 0。'],
+    ['跳转 mux','pc_mux_sel=0 → BRU 跳转地址；=1 → WCU 入口地址。'],
+    ['取指','pc[15:0] → 全局内存读地址（g_raddr[16]=0）。'],
+  ], notes:[] },
+  bru:{ title:'BRU · 分支恢复单元', chip:'流控', desc:'处理分支、收敛、调用/返回与内核入口，输出使能与跳转。', rows:[
+    ['BRA','func=0 普通跳转；func=1 收敛点（改栈顶/弹栈/恢复使能）。'],
+    ['BRAF','按使能核心比对 cond：全满足跳、全不满足不跳、混合压栈并只使能满足核。'],
+    ['CALL/RET','16 深度调用栈：CALL 压 PC+2 并跳目标；RET 弹栈恢复。'],
+    ['BRAP/REA','BRAP 按掩码关核并设 PC；REA 全使能。'],
+    ['收敛栈','每项：1bit 路径 + 4bit 掩码 + 16bit 返回地址；末块弹栈后全使能。'],
+  ], notes:['分支目标地址为 16bit（指令 f1..f4）。'] },
+  core:{ title:'ThreadCore · 线程核', chip:'计算', desc:'译码 + 寄存器组 + 整数 ALU + FP16 FPU + 标志/掩码/状态。', rows:[
+    ['RegFile','16×16bit，4 组合读 + 1 上升沿写，异步复位 0，无写旁路。'],
+    ['ALU','op=0100；10bit 整数标志仅 SUB/CMP 更新。'],
+    ['FPU','op=0101；IEEE half，6bit 浮点标志仅 HSUB/CMP 更新。'],
+    ['掩码/状态','1bit mask（MOV type=0111 写）；2bit status（00/01 HLT/11 DONE）。'],
+    ['栈计数器','每核 16bit stack_ctr：PUSH 写 r15+ctr 后 +1；POP 读 r15+ctr-1 后 -1。'],
+  ], notes:['PUSH/POP 走普通读写口，不再有专用栈端口。'] },
+  memctl:{ title:'全局内存控制器', chip:'访存', desc:'把 4 个 warp 与调度器的访问汇聚/仲裁到统一内存。', rows:[
+    ['端口','16 读写（4 warp×4 核）+ 7 读（4 取指 + 3 调度器）。'],
+    ['同址写','按 warp 0>1>2>3、核 0>1>2>3 只取最高优先级，其余静默丢弃。'],
+    ['同址读','按端口地址路由；地址相同的端口共享广播。'],
+    ['时序','读/写/取指均当前周期组合完成；同拍同址读写读旧值（读在前、写在后）。'],
+  ], notes:['原子（ATADD/ATSWAP/ATCAS）本期不实现。'] },
+  mem:{ title:'显存 VRAM（片外）', chip:'存储', desc:'片外显存，数据与指令同源，64KB（16bit 单元），经全局内存控制器的 16rw+7read 端口接入 GPU。', rows:[
+    ['寻址','16bit 半字地址；32bit 读写带字节使能 be。'],
+    ['指令存放','24bit 大端跨 2 单元：addr=高16位、addr+1=低8位。'],
+    ['kernel 表','每项 6 半字：code / next / block_x / block_y / grid_x / grid_y。'],
+    ['链尾','next=0 表示没有下一个 kernel。'],
+  ], notes:['取指读口 be=11，数据读口 be=01。'] },
+  sync:{ title:'SYNC · 跨 warp 同步栅栏', chip:'同步', desc:'所有参与 warp 到达同一栅栏后才一起继续。', rows:[
+    ['到达','执行到 SYNC → PC 前进、锁 PC、关全部核使能、置 sync_req。'],
+    ['释放','所有工作 warp 都 sync_req → sync_release，解锁全部 warp 的 PC 与使能。'],
+    ['边界','死锁/多栅栏配对不在本期契约内。'],
+  ], notes:['warp 级内存控制器在栅栏期间保持门控。'] },
+};
+
+// ---- 渲染 ----
+const world = document.getElementById('world');
+const svg = document.getElementById('links');
+const labelsSvg = document.getElementById('labels');
+function el(tag, cls, html){ const e=document.createElement(tag); if(cls)e.className=cls; if(html!=null)e.innerHTML=html; return e; }
+const nodeEls = {};
+NODES.forEach(n=>{
+  const d = el('div','node '+n.cls);
+  d.style.left=n.x+'px'; d.style.top=n.y+'px'; d.style.width=n.w+'px'; d.style.height=n.h+'px';
+  d.dataset.node = n.id;
+  d.innerHTML = `<div class="head"><span class="chip" style="background:var(--${n.cls})"></span><h3>${n.title}</h3></div>
+                 <div class="kicker">${n.kicker||''}</div><div class="body">${n.body||''}</div>`;
+  world.appendChild(d); nodeEls[n.id]=d;
+});
+world.style.width = W+'px'; world.style.height = H+'px';
+svg.setAttribute('width', W); svg.setAttribute('height', H); svg.setAttribute('viewBox',`0 0 ${W} ${H}`);
+
+function center(n){ return [n.x+n.w/2, n.y+n.h/2]; }
+function anchor(n, side){
+  if(side==='bottom') return [n.x+n.w/2, n.y+n.h];
+  if(side==='top')    return [n.x+n.w/2, n.y];
+  if(side==='left')   return [n.x, n.y+n.h/2];
+  return [n.x+n.w, n.y+n.h/2];
+}
+function path(a, sideA, b, sideB, curve){
+  const p1=anchor(a,sideA), p2=anchor(b,sideB);
+  const dx=(p2[0]-p1[0])*0.5, dy=(p2[1]-p1[1])*0.5;
+  let c1, c2;
+  if(sideA==='bottom'||sideA==='top'){ c1=[p1[0], p1[1]+(sideA==='bottom'?1:-1)*Math.abs(curve||60)];
+                                      c2=[p2[0], p2[1]+(sideB==='bottom'?1:-1)*Math.abs(curve||60)]; }
+  else { c1=[p1[0]+(sideA==='right'?1:-1)*Math.abs(curve||60), p1[1]];
+         c2=[p2[0]+(sideB==='right'?1:-1)*Math.abs(curve||60), p2[1]]; }
+  return `M ${p1[0]} ${p1[1]} C ${c1[0]} ${c1[1]}, ${c2[0]} ${c2[1]}, ${p2[0]} ${p2[1]}`;
+}
+const byId = Object.fromEntries(NODES.map(n=>[n.id,n]));
+function cssv(v){ return getComputedStyle(document.documentElement).getPropertyValue(v).trim(); }
+const LINKS = [];
+function link(a,b,sideA,sideB,label,color,dash){
+  const p = path(byId[a],sideA,byId[b],sideB,70);
+  const g = document.createElementNS('http://www.w3.org/2000/svg','g');
+  const pa = document.createElementNS('http://www.w3.org/2000/svg','path');
+  pa.setAttribute('d',p); pa.setAttribute('fill','none');
+  pa.setAttribute('stroke',color); pa.setAttribute('stroke-width','1.8');
+  pa.setAttribute('opacity','0.55'); if(dash) pa.setAttribute('stroke-dasharray','6 5');
+  g.appendChild(pa);
+  if(label){
+    const mid = pa.getPointAtLength(pa.getTotalLength()*0.5);
+    const lg = document.createElementNS('http://www.w3.org/2000/svg','g');
+    const w = Math.min(300, Math.max(44, label.length*7.2 + 16));
+    const r = document.createElementNS('http://www.w3.org/2000/svg','rect');
+    r.setAttribute('x', mid.x - w/2); r.setAttribute('y', mid.y - 19);
+    r.setAttribute('width', w); r.setAttribute('height', 20); r.setAttribute('rx', 10);
+    r.setAttribute('fill','#ffffff'); r.setAttribute('stroke','#cbd5e1'); r.setAttribute('opacity','0.97');
+    r.setAttribute('filter','drop-shadow(0 1px 2px rgba(15,23,42,.12))');
+    const t = document.createElementNS('http://www.w3.org/2000/svg','text');
+    t.setAttribute('x',mid.x); t.setAttribute('y',mid.y-4);
+    t.setAttribute('text-anchor','middle'); t.setAttribute('font-size','11.5');
+    t.setAttribute('fill','#0f172a'); t.setAttribute('font-weight','700');
+    t.setAttribute('letter-spacing','.2px');
+    t.textContent=label;
+    lg.appendChild(r); lg.appendChild(t); labelsSvg.appendChild(lg);
+  }
+  svg.appendChild(g); LINKS.push({a,b,pa,label});
+}
+link('ext','sched','right','left','start / cfg_addr', cssv('--ext'));
+for(let k=0;k<4;k++) link('sched','warp'+k,'bottom','top', k===0?'任务包':'', cssv('--sched'));
+link('sched','memctl','bottom','top','读配置 ×3', cssv('--sched'), true);
+for(let k=0;k<4;k++){ link('warp'+k,'memctl','bottom','top','', cssv('--memctl'), true);
+                      link('warp'+k,'sync','bottom','top','', cssv('--sync'), true); }
+link('memctl','mem','bottom','top','显存总线 · 16rw + 7read', cssv('--memctl'));
+
+// draw links behind sync/mem cards handled by z-index ordering (svg z=1, nodes z=2)
+
+// ---- 详情抽屉 ----
+const drawer=document.getElementById('drawer'), dTitle=document.getElementById('dTitle'),
+      dDesc=document.getElementById('dDesc'), dTable=document.getElementById('dTable'),
+      dNotes=document.getElementById('dNotes'), dChip=document.getElementById('dChip');
+function openDetail(key){
+  const d = DETAIL[key]; if(!d) return;
+  dTitle.textContent = d.title;
+  dChip.style.display='inline-block'; dChip.textContent = d.chip||'';
+  dDesc.textContent = d.desc||'';
+  dTable.innerHTML = (d.rows||[]).map(([k,v])=>`<tr><td>${k}</td><td>${v}</td></tr>`).join('');
+  dNotes.innerHTML = (d.notes||[]).map(x=>`<li>${x}</li>`).join('');
+  dNotes.style.display = (d.notes&&d.notes.length)?'block':'none';
+  drawer.classList.add('open');
+}
+document.getElementById('dClose').onclick = ()=>drawer.classList.remove('open');
+world.addEventListener('click', ev=>{
+  const t = ev.target.closest('[data-detail]');
+  if(t){ openDetail(t.dataset.detail); return; }
+  const n = ev.target.closest('[data-node]');
+  if(n){ const id=n.dataset.node;
+    if(id.startsWith('warp')) openDetail('warp'); else openDetail(id);
+  }
+});
+// warp 详情
+DETAIL.warp = { title:'Warp 槽位（4 核锁步）', chip:'warp', desc:'一个 warp = 4 个线程核 + PC + BRU + WCU，共享取指与分支，是调度器的基本执行单位。', rows:[
+  ['组成','4×ThreadCore + PC + BRU + WCU。'],
+  ['线程编号','2D 打包：x 取高 8 位、y 取低 8 位 → (0,0)(0,1)(1,0)(1,1)。'],
+  ['坐标','MOV type 0011–0110 从 warp 级端口读 block_x/block_y/grid_x/grid_y。'],
+  ['锁步','4 核同一 PC、同一条指令；分支时按掩码决定哪些核继续。'],
+], notes:['warp_id 由槽位写死（2D 打包），不走端口。'] };
+
+// ---- 平移缩放 ----
+let scale=1, tx=0, ty=0, drag=false, moved=0, sx=0, sy=0;
+const stage=document.getElementById('stage');
+function apply(){ world.style.transform=`translate(${tx}px,${ty}px) scale(${scale})`; }
+function fit(){
+  const r = stage.getBoundingClientRect();
+  const s = Math.min((r.width-40)/W, (r.height-40)/H, 1);
+  scale = s; tx = (r.width - W*s)/2; ty = (r.height - H*s)/2; apply();
+}
+window.addEventListener('resize', fit);
+fit();
+document.getElementById('btnReset').onclick = fit;
+// robust zoom (recompute both axes)
+stage.addEventListener('wheel', e=>{
+  e.preventDefault();
+  const r=stage.getBoundingClientRect();
+  const mx=e.clientX-r.left, my=e.clientY-r.top;
+  const wx=(mx-tx)/scale, wy=(my-ty)/scale;
+  scale=Math.max(0.35, Math.min(2.2, scale*(e.deltaY<0?1.1:0.9)));
+  tx=mx-wx*scale; ty=my-wy*scale; apply();
+}, {passive:false});
+stage.addEventListener('mousedown', e=>{ if(e.button!==0)return; drag=true; moved=0; sx=e.clientX-tx; sy=e.clientY-ty; stage.classList.add('dragging'); });
+window.addEventListener('mousemove', e=>{ if(!drag)return; moved++; tx=e.clientX-sx; ty=e.clientY-sy; apply(); });
+window.addEventListener('mouseup', ()=>{ drag=false; stage.classList.remove('dragging'); });
+stage.addEventListener('click', e=>{ if(moved>4){ e.stopPropagation(); } }, true);
+
+// ---- 执行流 ----
+const FLOW = [
+  { t:'① start 上升沿：GPU 进入工作，用 cfg_addr 读 kernel 表。', ids:['ext','sched','memctl','mem'] },
+  { t:'② 调度器读 3×32bit → 拆 6 个寄存器（code/next/block/grid）。', ids:['sched','memctl','mem'] },
+  { t:'③ 逐周期派发 block：待机槽位收到 task + task_addr + 坐标。', ids:['sched','warp0','warp1','warp2','warp3'] },
+  { t:'④ WCU 启动：mem_en 打开、锁存坐标；init 复位 BRU 与 4 核。', ids:['warp0','warp1','warp2','warp3','wcu'] },
+  { t:'⑤ 取指 + 4 核锁步执行（PC +2 / 分支由 BRU 接管）。', ids:['warp0','warp1','warp2','warp3','core'] },
+  { t:'⑥ 访存经 warp 内仲裁 → 全局内存控制器 → 统一内存。', ids:['warp0','warp1','warp2','warp3','memctl','mem'] },
+  { t:'⑦ SYNC：全部 warp 到齐后一起放行。', ids:['sync','warp0','warp1','warp2','warp3'] },
+  { t:'⑧ 全 kernel 完成、无后续链（next=0）→ done 寄存器置 1。', ids:['ext','sched'] },
+];
+let fi=-1, flowOn=false;
+const fbar=document.getElementById('flowbar'), ftext=document.getElementById('fText'),
+      fstep=document.getElementById('fStep'), fnext=document.getElementById('fNext');
+function clearHL(){ document.querySelectorAll('.node').forEach(n=>n.classList.remove('hl','dim')); }
+function showFlow(i){
+  clearHL();
+  if(i<0){ fbar.classList.remove('show'); flowOn=false; document.getElementById('btnFlow').textContent='▶ 执行流'; return; }
+  if(i>=FLOW.length){ ftext.textContent='执行流演示结束。'; fstep.textContent='结束'; fbar.classList.add('show'); return; }
+  const s=FLOW[i];
+  document.querySelectorAll('.node').forEach(n=>n.classList.add('dim'));
+  s.ids.forEach(id=>{ const e=document.getElementById(id); if(e){ e.classList.remove('dim'); e.classList.add('hl'); } });
+  fstep.textContent=`执行流 ${i+1}/${FLOW.length}`; ftext.textContent=s.t; fbar.classList.add('show');
+}
+document.getElementById('btnFlow').onclick=()=>{ fi=0; flowOn=true; document.getElementById('btnFlow').textContent='▶ 执行中'; showFlow(fi); };
+fnext.onclick=()=>{ if(!flowOn)return; fi++; if(fi>=FLOW.length){ showFlow(FLOW.length); flowOn=false; document.getElementById('btnFlow').textContent='▶ 执行流'; } else showFlow(fi); };
+document.getElementById('fStop').onclick=()=>{ fi=-1; flowOn=false; clearHL(); fbar.classList.remove('show'); document.getElementById('btnFlow').textContent='▶ 执行流'; };
+</script>
+</body>
+</html>
