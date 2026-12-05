@@ -118,3 +118,4 @@
 - 2026-12-04：新增**交互式架构图** `docs/diagrams/architecture_gpu.html`（自包含 HTML，Archify 风格：缩放/平移/点击节点详情抽屉/8 步执行流高亮演示）；README 与本文件 §2 已登记。
 - 2026-12-04：README 内嵌 **架构图静态预览** `docs/diagrams/architecture_gpu.png`（无头 Edge 渲染截屏），点击图片跳转交互式 HTML。
 - 2026-12-03（追加）：**待落码待办闭环**——D4 SYNC、D5 WCU 坐标+init、D6 调度器链条、G1 start/done、G9+H2 任务复位均已实现（`src/gpu.rs`）；修复 SYNC 进入时 PC 前进；**CLI 新增 `gpu gpu` 子命令**逐周期打印调度器/每 warp(WCU·PC·BRU·每核)内部状态（`src/main.rs`）；README/open_items 同步。
+- 2026-12-05：**修复 `run`/`step` 非交互环境卡死**——`prompt_kernel_base` 改为 TTY 才交互询问；非 TTY（管道/重定向/无控制台）读一行有则用之、否则默认 0，绝不阻塞；新增 `--cfg-base <HEX>`（或 `--cfg-base=<HEX>`）直接指定 kernel 表基址跳过询问；dist 重新打包（gpu-v0.1.0-windows-x64.exe/zip）；README 同步。

@@ -1,14 +1,14 @@
 //! GPU 模拟器命令行入口：加载程序镜像，运行到 HLT/DONE 或上限，逐周期打印整机状态。
 //!
 //! 用法：
-//!   gpu run <程序文件> [最大周期]
-//!   gpu step <程序文件> [周期数] —— 逐周期推进（整机单步）
+//!   gpu run <程序文件> [最大周期] [--cfg-base HEX]
+//!   gpu step <程序文件> [周期数] [--cfg-base HEX] —— 逐周期推进（整机单步）
 //!
 //! 程序文件支持两类：
 //!   - **.hex 内存镜像**：`ADDR: w0 w1 …`（地址/字均为 16 进制半字）
 //!   - 汇编/24bit 十六进制程序：每行一条指令，`#` 后为注释，如 `0xA210` 或助记符（见 [`asm`]）
 
-use std::io::{self, Write};
+use std::io::{self, IsTerminal, Write};
 use std::process::ExitCode;
 
 use gpu_core::{Gpu, GpuOut, Memory, enc, enc_ldi, op};
@@ -29,9 +29,11 @@ fn main() -> ExitCode {
 fn print_help() {
     println!(
         "GPU 模拟器命令行\n\n\
-         用法：\n  gpu run <程序文件> [最大周期]\n  gpu step <程序文件> [周期数]\n\n\
+         用法：\n  gpu run <程序文件> [最大周期] [--cfg-base HEX]\n  gpu step <程序文件> [周期数] [--cfg-base HEX]\n\n\
+         非交互环境（stdin 非 TTY / 管道 / 重定向）下不再阻塞：读一行有则用之，否则默认 0；\n\
+         也可用 --cfg-base <HEX>（或 --cfg-base=<HEX>）直接指定，完全跳过询问。\n\
          run/step 都是整机运行（调度器 + 4 warp + 全局内存 + SYNC）。启动时先载入程序镜像，\n\
-         再交互式询问 kernel 表基址（16 进制，空=0，范围 0..65535），回车即产生一次 start 上升沿。\n\
+         再询问 kernel 表基址（16 进制，空=0，范围 0..65535），回车即产生一次 start 上升沿。\n\
          step 模式下每走一周期会提示：s/空行=下一周期，m=以 .hex 镜像格式打印当前内存，q/EOF=退出；\n\
          停机（HLT/DONE）后自动结束。[周期数] 为单步上限（缺省不限）；run 的[最大周期]缺省 1000000。\n\n\
          程序文件：\n\
@@ -69,7 +71,28 @@ fn load_memory(body: &str) -> Result<(Memory, String), String> {
 
 /// 运行整机（run / step 共用）：载入镜像 → 询问 kernel 表基址 → 逐周期打印整机状态。
 fn run_device(args: &[String], step_mode: bool) -> ExitCode {
-    let Some(path) = args.first() else {
+    // 提取 --cfg-base <HEX>（可选；给了就不再询问 kernel 表基址）
+    let mut cfg_base_arg: Option<String> = None;
+    let mut pos: Vec<&String> = Vec::with_capacity(args.len());
+    let mut i = 0;
+    while i < args.len() {
+        let a = &args[i];
+        if a == "--cfg-base" {
+            let Some(v) = args.get(i + 1) else {
+                eprintln!("--cfg-base 需要一个 16 进制参数");
+                return ExitCode::FAILURE;
+            };
+            cfg_base_arg = Some(v.clone());
+            i += 2;
+        } else if let Some(v) = a.strip_prefix("--cfg-base=") {
+            cfg_base_arg = Some(v.to_string());
+            i += 1;
+        } else {
+            pos.push(a);
+            i += 1;
+        }
+    }
+    let Some(path) = pos.first() else {
         eprintln!("缺少程序文件（用法见 gpu --help）");
         return ExitCode::FAILURE;
     };
@@ -77,15 +100,21 @@ fn run_device(args: &[String], step_mode: bool) -> ExitCode {
         Ok(b) => b,
         Err(e) => { eprintln!("读取 {} 失败：{e}", path); return ExitCode::FAILURE; }
     };
-    let maxcycles = args.get(1).and_then(|s| s.parse::<u64>().ok())
+    let maxcycles = pos.get(1).and_then(|s| s.parse::<u64>().ok())
         .unwrap_or(if step_mode { u64::MAX } else { 1_000_000 });
     let (mem, desc) = match load_memory(&body) {
         Ok(v) => v,
         Err(e) => { eprintln!("{e}"); return ExitCode::FAILURE; }
     };
-    let cfg_base = match prompt_kernel_base() {
-        Ok(b) => b,
-        Err(e) => { eprintln!("{e}"); return ExitCode::FAILURE; }
+    let cfg_base = match &cfg_base_arg {
+        Some(s) => match parse_addr(s, "--cfg-base") {
+            Ok(v) => v,
+            Err(e) => { eprintln!("{e}"); return ExitCode::FAILURE; }
+        },
+        None => match prompt_kernel_base() {
+            Ok(b) => b,
+            Err(e) => { eprintln!("{e}"); return ExitCode::FAILURE; }
+        },
     };
     let mut g = Gpu::with_memory(mem, cfg_base);
     println!("== GPU 设备：{}，kernel 表基址=0x{:04X}，最大 {} 周期 ==", desc, cfg_base, maxcycles);
@@ -150,13 +179,18 @@ fn parse_addr(t: &str, what: &str) -> Result<u16, String> {
     Ok(v as u16)
 }
 
-/// 交互式读取 kernel 表基址（hex/dec、空=0、范围 0..65535）。
+/// 读取 kernel 表基址（16 进制、空=0、范围 0..65535）。
+/// TTY：交互式询问；非 TTY（管道/重定向/无控制台）：读一行有则用之，否则默认 0，绝不阻塞。
 fn prompt_kernel_base() -> Result<u16, String> {
-    print!("Enter kernel 表基址 (16 进制, default 0): ");
-    io::stdout().flush().map_err(|e| e.to_string())?;
+    if io::stdin().is_terminal() {
+        print!("Enter kernel 表基址 (16 进制, default 0): ");
+        io::stdout().flush().map_err(|e| e.to_string())?;
+    }
     let mut line = String::new();
-    io::stdin().read_line(&mut line).map_err(|e| e.to_string())?;
-    parse_addr(line.trim(), "kernel 表基址")
+    match io::stdin().read_line(&mut line) {
+        Ok(_) => parse_addr(line.trim(), "kernel 表基址"),
+        Err(_) => Ok(0), // 非交互环境读 stdin 失败：按默认 0 继续，不卡死
+    }
 }
 
 /// 打印 GPU 顶层内部状态（与单 warp 演示一致的 ASCII 表格）：
