@@ -191,11 +191,13 @@ class Kernel:
 
 
 class Program:
-    __slots__ = ("data", "kernels")
+    __slots__ = ("data", "kernels", "aliases")
 
     def __init__(self):
         self.data = []
         self.kernels = []
+        # 无宿主的“裸标签”别名：映射到与主标签同一地址
+        self.aliases = []
 
 
 # ==================== 模块: expr ====================
@@ -627,6 +629,38 @@ def parse_macro(lines, i, header, text):
     return MacroDef(name, params, body_lines, header.file, header.line), j
 
 
+def _is_simple_ident(s):
+    if not s:
+        return False
+    if not (s[0] == "_" or s[0].isalpha()):
+        return False
+    return all(c == "_" or c.isalnum() for c in s)
+
+
+def _split_top_level_args(inner):
+    args = []
+    cur = []
+    depth = 0
+    for c in inner:
+        if c == "(":
+            depth += 1
+            cur.append(c)
+        elif c == ")":
+            depth -= 1
+            cur.append(c)
+        elif c == "," and depth == 0:
+            t = "".join(cur).strip()
+            if t:
+                args.append(t)
+            cur = []
+        else:
+            cur.append(c)
+    t = "".join(cur).strip()
+    if t:
+        args.append(t)
+    return args
+
+
 # ==================== 模块: expand ====================
 
 MAX_DEPTH = 64
@@ -769,36 +803,35 @@ class Expander:
         self.out.append(SourceLine(sl.file, sl.line, text))
 
     def parse_call(self, text):
-        toks = text.split()
-        if not toks:
+        s = text.strip()
+        lp = s.find("(")
+        if lp < 0:
+            if _is_simple_ident(s) and self.find_macro(s) is not None:
+                return self.find_macro(s), []
             return None
-        t0 = toks[0]
-        lp = t0.find("(")
-        cand = t0[:lp] if lp >= 0 else t0
-        m = self.find_macro(cand)
+        name = s[:lp].strip()
+        if not _is_simple_ident(name):
+            return None
+        m = self.find_macro(name)
         if m is None:
             return None
-        args = []
-        if lp >= 0:
-            inner = t0[lp + 1:]
-            rp = inner.find(")")
-            if rp >= 0:
-                inner = inner[:rp]
-        elif len(toks) > 1 and "(" in toks[1]:
-            t1 = toks[1]
-            lp2 = t1.find("(")
-            inner = t1[lp2 + 1:]
-            rp = inner.find(")")
-            if rp >= 0:
-                inner = inner[:rp]
-        else:
-            inner = ""
-        inner = inner.strip()
-        if inner:
-            for a in inner.split(","):
-                a = a.strip()
-                if a:
-                    args.append(a)
+        # 找与 '(' 配对的 ')'（支持参数内嵌套括号）
+        depth = 0
+        rp = -1
+        for i in range(lp, len(s)):
+            ch = s[i]
+            if ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+                if depth == 0:
+                    rp = i
+                    break
+        if rp < 0:
+            return None  # 括号未闭合 -> 非宏调用，交回上层报错/忽略
+        if s[rp + 1:].strip():
+            return None  # 右括号后还有内容 -> 不是合法的宏调用行
+        args = _split_top_level_args(s[lp + 1:rp])
         return m, args
 
     def expand_macro_call(self, m, args, call, depth):
@@ -933,12 +966,31 @@ def expand(table, program):
 # ==================== 模块: parse ====================
 
 
+def take_pending(pending, own, aliases):
+    """取本项主标签：行自带标签优先，否则取最早的挂起裸标签；其余挂起标签登记为别名（与主标签同地址）。"""
+    if own is not None:
+        label = own
+    elif pending:
+        label = pending[0]
+    else:
+        label = None
+    if label is not None:
+        for p in pending:
+            if p != label:
+                aliases.append((p, label))
+        pending.clear()
+        return label
+    pending.clear()
+    return None
+
+
 def parse(lines):
     program = Program()
     in_data = False
     in_config = False
     cur = None
-    pending_label = None
+    pending_labels = []
+    aliases = []
 
     def flush_kernel():
         nonlocal cur
@@ -995,10 +1047,10 @@ def parse(lines):
         label = scan_label(toks, first)
         if label is not None:
             if len(toks) == 1:
-                pending_label = label
+                pending_labels.append(label)
                 continue
             if len(toks) == 2 and toks[1] == ":":
-                pending_label = label
+                pending_labels.append(label)
                 continue
             if toks[1] == ":":
                 directive = toks[2]
@@ -1008,9 +1060,9 @@ def parse(lines):
                 rest = toks[2:]
             if directive == ".half":
                 vals = parse_half_values(" ".join(rest), line)
-                item = DataItem(pending_label if pending_label is not None else label,
+                item = DataItem(take_pending(pending_labels, label, aliases),
                                 line, half=vals)
-                pending_label = None
+                pending_labels.clear()
                 if cur is not None:
                     cur.data.append(item)
                 else:
@@ -1019,9 +1071,9 @@ def parse(lines):
                 continue
             if directive == ".space":
                 n = parse_space_count(" ".join(rest), line)
-                item = DataItem(pending_label if pending_label is not None else label,
+                item = DataItem(take_pending(pending_labels, label, aliases),
                                 line, space=n)
-                pending_label = None
+                pending_labels.clear()
                 if cur is not None:
                     cur.data.append(item)
                 else:
@@ -1035,15 +1087,15 @@ def parse(lines):
                 cur = Kernel(rest[0], line)
                 in_data = False
                 in_config = False
-                pending_label = None
+                pending_labels.clear()
                 continue
             raise at(line, "无法识别的声明: {}".format(text))
 
         # `.half` / `.space`（全局数据区，或 kernel 内局部静态区）
         if first == ".half":
             vals = parse_half_values(text[6:].strip(), line)
-            item = DataItem(pending_label, line, half=vals)
-            pending_label = None
+            item = DataItem(take_pending(pending_labels, None, aliases), line, half=vals)
+            pending_labels.clear()
             if cur is not None:
                 cur.data.append(item)
             else:
@@ -1052,8 +1104,8 @@ def parse(lines):
             continue
         if first == ".space":
             n = parse_space_count(text[7:].strip(), line)
-            item = DataItem(pending_label, line, space=n)
-            pending_label = None
+            item = DataItem(take_pending(pending_labels, None, aliases), line, space=n)
+            pending_labels.clear()
             if cur is not None:
                 cur.data.append(item)
             else:
@@ -1064,7 +1116,7 @@ def parse(lines):
             flush_kernel()
             in_data = True
             in_config = False
-            pending_label = None
+            pending_labels.clear()
             continue
         if first == ".kernel":
             flush_kernel()
@@ -1073,7 +1125,7 @@ def parse(lines):
             cur = Kernel(toks[1], line)
             in_data = False
             in_config = False
-            pending_label = None
+            pending_labels.clear()
             continue
 
         # 指令：kernel 内未识别的大写标识符裸行（宏调用）→ 跳过并告警
@@ -1085,12 +1137,12 @@ def parse(lines):
             raise at(line, "指令 {} 出现在 .kernel 之外".format(first))
         if in_data:
             raise at(line, "指令 {} 出现在 .DATA 段内".format(first))
-        label_from = pending_label
-        pending_label = None
+        label_from = take_pending(pending_labels, None, aliases)
         cur.instrs.append(Instr(label_from, first, list(toks[1:]), line))
 
     # 收尾
     flush_kernel()
+    program.aliases = aliases
     return program
 
 
@@ -1203,6 +1255,21 @@ def layout(prog):
             if addr[0] > 0x10000:
                 raise at(instr.line, "指令区超出半字地址空间")
         kernel_locals.append(local)
+
+    # 3) 解析别名：裸标签（无宿主项）指向别名主标签，同地址。
+    #    主标签在全局表 → 别名也进全局表；主标签在某 kernel 局部表 → 别名进同一局部表。
+    for alias, target in prog.aliases:
+        if target in symbols:
+            insert_symbol(symbols, alias, symbols[target], 0)
+            continue
+        hit = False
+        for local in kernel_locals:
+            if target in local:
+                insert_symbol(local, alias, local[target], 0)
+                hit = True
+                break
+        if not hit:
+            raise at(0, "别名 {} 指向未定义符号: {}".format(alias, target))
 
     return symbols, kernel_locals, instr_addrs, kernel_bases
 

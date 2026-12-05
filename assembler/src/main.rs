@@ -1051,29 +1051,52 @@ impl<'a> Expander<'a> {
     }
 
     /// 解析一行的宏调用头。返回 (宏名, 参数表)；非宏调用返回 None。
+    ///
+    /// 支持的形式（参数括号内可有任意空白/换行前的空白分隔）：
+    ///   `_m_`                 —— 无参裸调用
+    ///   `_m_(a, b)`           —— 紧凑写法
+    ///   `_m_ (a, b)`          —— 宏名与括号之间带空格
+    ///   `_m_(a ,b ,  c )`     —— 参数间任意空白、尾逗号忽略
+    ///   `_m_ (a , (1+2))`     —— 参数内可嵌套括号，按顶层逗号切分
     fn parse_call(&self, text: &str) -> Option<(String, Vec<String>)> {
-        let toks: Vec<&str> = text.split_whitespace().collect();
-        if toks.is_empty() {
-            return None;
+        let s = text.trim();
+        match s.find('(') {
+            None => {
+                if is_simple_ident(s) && self.find_macro(s).is_some() {
+                    Some((s.to_string(), Vec::new()))
+                } else {
+                    None
+                }
+            }
+            Some(lp) => {
+                let name = s[..lp].trim();
+                if !is_simple_ident(name) || self.find_macro(name).is_none() {
+                    return None;
+                }
+                // 找与 '(' 配对的 ')'（支持参数内嵌套括号）
+                let mut depth: i32 = 0;
+                let mut rp: Option<usize> = None;
+                for (off, ch) in s[lp..].char_indices() {
+                    match ch {
+                        '(' => depth += 1,
+                        ')' => {
+                            depth -= 1;
+                            if depth == 0 {
+                                rp = Some(lp + off);
+                                break;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                let rp = rp?; // 括号未闭合 → 按非宏调用处理（后续报错/忽略由上层决定）
+                              // 右括号之后不允许再有内容（否则不是合法宏调用行）
+                if !s[rp + 1..].trim().is_empty() {
+                    return None;
+                }
+                Some((name.to_string(), split_top_level_args(&s[lp + 1..rp])))
+            }
         }
-        // 候选名：取第一 token 中 '(' 之前部分，若无则整个第一 token
-        let t0 = toks[0];
-        let name_cand = {
-            let cut = t0.find('(').unwrap_or(t0.len());
-            t0[..cut].trim().to_string()
-        };
-        if name_cand.is_empty() || self.find_macro(&name_cand).is_none() {
-            return None;
-        }
-        // 参数表来源：t0 内括号，否则 toks[1] 的括号，否则空
-        let args = if let Some(a) = extract_args(t0) {
-            a
-        } else if toks.len() > 1 {
-            extract_args(toks[1]).unwrap_or_default()
-        } else {
-            Vec::new()
-        };
-        Some((name_cand, args))
     }
 
     /// 展开一组程序行流。
@@ -1354,17 +1377,46 @@ fn line_label_is_static(body: &[SourceLine], i: usize) -> bool {
     false
 }
 
-/// 从一行提取参数表（第一对括号内的逗号分隔）；无括号返回 None。
-fn extract_args(text: &str) -> Option<Vec<String>> {
-    let lp = text.find('(')?;
-    let rp_rel = text[lp..].find(')')?;
-    let inner = &text[lp + 1..lp + rp_rel];
-    let args: Vec<String> = inner
-        .split(',')
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .collect();
-    Some(args)
+/// 简单标识符（宏名）：字母/下划线开头，后续字母数字下划线。
+fn is_simple_ident(s: &str) -> bool {
+    let mut chars = s.chars();
+    match chars.next() {
+        Some(c) if c == '_' || c.is_ascii_alphabetic() => {}
+        _ => return false,
+    }
+    chars.all(|c| c == '_' || c.is_ascii_alphanumeric())
+}
+
+/// 按顶层逗号切分参数表（忽略括号内的逗号）；空段丢弃。
+fn split_top_level_args(inner: &str) -> Vec<String> {
+    let mut args = Vec::new();
+    let mut cur = String::new();
+    let mut depth: i32 = 0;
+    for c in inner.chars() {
+        match c {
+            '(' => {
+                depth += 1;
+                cur.push(c);
+            }
+            ')' => {
+                depth -= 1;
+                cur.push(c);
+            }
+            ',' if depth == 0 => {
+                let t = cur.trim();
+                if !t.is_empty() {
+                    args.push(t.to_string());
+                }
+                cur.clear();
+            }
+            _ => cur.push(c),
+        }
+    }
+    let t = cur.trim();
+    if !t.is_empty() {
+        args.push(t.to_string());
+    }
+    args
 }
 
 /// 从宏体行提取标签定义（`name:` 或 `name :`）。
@@ -1391,6 +1443,54 @@ mod tests_expand {
             .collect();
         let (table, rest) = collect(&lines)?;
         expand(&table, &rest)
+    }
+
+    #[test]
+    fn macro_call_with_spaces_in_args() {
+        // 宏名与括号之间带空格、参数间带任意空白
+        let e = run(vec![
+            ".macro _mem_push_ (rs):",
+            "    PUSH \\(rs)",
+            ".kernel k :",
+            "_mem_push_ ( r4 )",
+        ])
+        .unwrap();
+        assert_eq!(e.lines[1].text.trim(), "PUSH r4");
+    }
+
+    #[test]
+    fn macro_call_multi_args_with_trailing_comma_and_nested_parens() {
+        let e = run(vec![
+            ".macro _add2_ (a, b):",
+            "    ADD r0 \\(a) \\(b)",
+            ".kernel k :",
+            "_add2_ ( (1 + 2) , 4 )",
+        ])
+        .unwrap();
+        assert_eq!(e.lines[1].text.trim(), "ADD r0 (1 + 2) 4");
+    }
+
+    #[test]
+    fn macro_call_trailing_junk_is_not_a_macro_call() {
+        // 右括号后还有内容 → 不是合法宏调用，当普通行处理（应报未定义标识符而不是静默丢参数）
+        let err = run(vec![
+            ".macro _p_ (a):",
+            "    PUSH \\(a)",
+            ".kernel k :",
+            "_p_ (r1) junk",
+        ])
+        .unwrap_err();
+        assert!(
+            err.msg.contains("junk") || err.msg.contains("未定义"),
+            "got: {}",
+            err.msg
+        );
+    }
+
+    #[test]
+    fn macro_call_bare_still_works() {
+        let e = run(vec![".macro _tick_:", "    NOP", ".kernel k :", "_tick_"]).unwrap();
+        assert_eq!(e.lines[1].text.trim(), "NOP");
     }
 
     #[test]
