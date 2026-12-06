@@ -61,7 +61,7 @@
 | F2 | 指令集表取指注记过时 | ✅ 已修 2026-11-30：改为统一 `Memory` 装载/取指描述 |
 | F3 | 源码注释过时 | ✅ 已修 2026-12-01（`src/thread_core.rs` 该处注释已更新） |
 | F4 | Mermaid 图未跟进 | `docs/diagrams/*.mmd` 未反映 scheduler / WCU / 全局内存控制器 / warp 内存接口 |
-| F5 | 指令集唯一事实来源 | ✅ **已确认有意移除 2026-12-02**：`refs/GPU指令集.xlsx` 随提交 `f2a150a` 移除，不再保留；指令集权威=**`docs/指令集表.md`**（24bit 逐条确认版）；`tools/dump_xlsx.py` 因源 `.xlsx` 缺失已失效，待清理 | `refs/`（缺失则删）、`tools/dump_xlsx.py` |
+| F5 | 指令集唯一事实来源 | ✅ **已确认有意移除 2026-12-02**：`refs/GPU指令集.xlsx` 随提交 `f2a150a` 移除，不再保留；指令集权威=**`docs/指令集表.md`**（24bit 逐条确认版）；`tools/dump_xlsx.py` 因源 `.xlsx` 缺失已失效，2026-12-06 已删除（工作区未提交） | `refs/`（缺失则删）、`tools/dump_xlsx.py` |
 
 ---
 

@@ -5,7 +5,7 @@
 > 硬性规则：未得到用户明确说「写代码」前，不输出实现代码；说「编译」只给命令。
 
 - 工作区：`D:\Codes\GPU`
-- 更新日期：2026-11-26
+- 更新日期：2026-12-06
 
 ---
 
@@ -21,10 +21,10 @@
 | PC | `docs/warp/pc_spec.md` | `src/system.rs` | 已实现（内联在 system） |
 | 内存（接口+模块） | `docs/memory/memory_spec.md` | `src/memory.rs` | 已实现 16bit 单元 + 32bit 带字节使能（`read32/write32/read32be`）；字节级 `Vec<u8>` 未做 |
 | BRU（端口+接口+逻辑） | `docs/warp/bru_spec.md` | `src/bru.rs` | 已实现（收敛点末块全使能已落码，见 open_items B8/C1/D1） |
-| warp 级内存控制接口 | `docs/warp/warp_mem_if_spec.md` | — | 规格已建；**未落码**（同地址 STR 优先级 0>1>2>3 已定） |
-| 全局内存控制器 | `docs/memory/global_mem_controller_spec.md` | — | 规格骨架；**未落码**（端口/仲裁待细说） |
-| 统计 / warp 控制单元 WCU | `docs/warp/wcu_spec.md` | — | 状态机+全部端口已定（task_addr=调度器地址、4 坐标输出给 MOV、PC mux）；**未落码** |
-| 全局调度器 | `docs/scheduler_spec.md` | — | 规格骨架；**未落码**（格式/输出/释放待细说） |
+| warp 级内存控制接口 | `docs/warp/warp_mem_if_spec.md` | `src/gpu.rs` | 已实现（同地址 STR 优先级 0>1>2>3，2026-12-01；多端口化见下） |
+| 全局内存控制器 | `docs/memory/global_mem_controller_spec.md` | `src/memory.rs` + `src/gpu.rs` | 已实现（2026-12-03 端口定稿 16rw+7read；2026-12-04 多端口落码，同址写低端口优先、读广播） |
+| Warp 控制单元 WCU | `docs/warp/wcu_spec.md` | `src/gpu.rs`（`Wcu`） | 已实现（2026-12-03：工作/待机状态机、task 上升沿、init 复位、4 坐标寄存器、mem_en） |
+| 全局调度器 | `docs/scheduler_spec.md` | `src/gpu.rs`（`Scheduler`） | 已实现（2026-12-03：3 读口 6 寄存器、按行派发、kernel 链、done 寄存器） |
 | 顶层 / CLI | — | `src/lib.rs`、`src/main.rs`、`Cargo.toml` | 已装配可运行（demo/run/step、hex 加载、s/m/q） |
 
 ## 2. 全局约定（写代码时必须一致）
@@ -40,15 +40,18 @@
 
 - **已实现**：NOP、MOV（含 `type=0111` → `mask←reg[0]`）、LDI、SEL、整数 ALU、FP16 FPU、HLT/HLTF/DONE/DONEF；流控指令（BRA/BRAF/BRAP/REA/CALL/RET）译码并输出分支端口。
 - **BRU 已实现**：BRA 双属性、BRAF 三状态收敛栈、CALL/RET 调用栈、BRAP/REA。
-- **待展开（协议未定，先不写死）**：访存协议（STR/LDR/PUSH/POP 地址/栈/响应时序）；原子（ATADD/ATSWAP/ATCAS 及 ATCAS 的 cmp/new 端口）；SYNC 语义。
+- **已实现**：访存（STR/LDR/PUSH/POP 普通读写请求，读/写当前周期组合完成）、SYNC（栅栏，2026-12-03）。
+- **本期不实现**：原子（ATADD/ATSWAP/ATCAS，2026-12-03 定）。
 
 ## 4. 建议实现顺序（每步都需用户「写代码」口令）
 
-1. **访存协议**：定 17bit 寻址粒度、读响应时序，实现 STR/LDR/PUSH/POP。
-2. **原子协议**：ATADD/ATSWAP/ATCAS（含 cmp/new 专用端口）。
-3. **共享取指通道接线**：用 `g_raddr/g_rdata` 替换当前内部 `imem[pc>>1]`。
-4. **顶层装配细化**：访存 32bit/字节使能与 4 组端口接入。
-5. **BRU 收尾**：收敛后以栈顶 `mask4` 恢复使能子集（open_items B3）。
+1. ~~访存协议~~ —— 已落码并定稿（含栈机制、读响应时序 G8/G10）。
+2. ~~原子协议~~ —— **本期不实现**（2026-12-03 用户确认）。
+3. ~~共享取指通道~~ —— 已并入全局内存控制器取指端口（`src/gpu.rs` 驱动 rd_0..3）。
+4. ~~顶层装配~~ —— 已落码（`src/gpu.rs`：调度器+4 warp+全局内存仲裁+SYNC；16rw+7read 多端口）。
+5. ~~BRU 收尾~~ —— B8 弹空全使能已落码（2026-12-01）。
+
+剩余工作见 §6。
 
 ## 5. 测试/验证要点（建议）
 
@@ -65,15 +68,15 @@
 
 > 跨文档完整待办总表见 **`docs/open_items.md`**（A 指令编码 / B 流控BRU / C 访存 / D warp系统级 / E 项目级）。
 
-- **访存协议**：读响应时序（单拍 vs 握手）、栈（r15）语义落码、同拍同地址仲裁落地。
-- **原子协议**：ATADD/ATSWAP/ATCAS 语义与 ATCAS 的 cmp/new 端口、P0/P1/P2 排队。
-- **取指通道**：当前 `system.rs` 用统一内存取指；本分支计划改经全局内存控制器（见 open_items D2）。
-- **BRU 收尾**：弹栈用栈顶 `mask4` 恢复已定；**弹空后全使能 `4'b1111` 待落码**（open_items B8）。
-- **warp 级接口 / WCU / 调度器 / 全局内存控制器**：规格骨架已建，端口未细说、未落码（open_items D1/D5/D6/D2）。
-- **项目级**：对外接口形态、运行方式、验收标准（仍悬置）。
+- **H1 收尾**：GPU 顶层 idle/working 内部寄存器与 done 后回 idle 的细化（G1 已定，done 时序已实现）。
+- **H5/H6 残留小项**：读下一 kernel 配置的 6 寄存器/计数器复位节拍；相邻 block 切换拍在途读写是否丢弃（G8 残留）。
+- **F4**：Mermaid 图未跟进调度器/WCU/全局内存控制器/warp 内存接口。
+- **项目级**：对外接口形态、运行方式、验收标准（open_items E1–E3，仍悬置，需用户拍板）。
+- **E4 汇编编译器**：`assembler/` 由独立会话维护，与本仓库联动验证（如 macro_out 镜像跑整机）。
 - 完整待办与建议顺序见 `docs/open_items.md`。
 
 ## 7. 变更记录
 - 2026-11-24：创建本文件。
 - 2026-11-25：§6 增加指向 `docs/open_items.md` 的入口。
 - 2026-11-26：更新状态（24bit 重排、BRU、CLI 已实现）；同步各归属文档小节号；格式统一。
+- 2026-12-06：状态全面刷新至当前落码进度（WCU/调度器/全局内存/warp 内存接口/访存/SYNC 均已实现；原子本期不实现）；§4 顺序表与 §6 待办重写。

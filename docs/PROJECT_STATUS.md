@@ -6,7 +6,7 @@
 
 - 工作区：`D:\Codes\GPU`
 - 项目：GPU 模拟器 —— 用 Rust 代码模拟 GPU 硬件行为并提供对应接口
-- 更新日期：2026-11-30
+- 更新日期：2026-12-06
 
 ---
 
@@ -25,12 +25,11 @@
 | `docs/core/fpu_spec.md` | 浮点单元 |
 | `docs/core/thread_core_spec.md` | 线程核心（译码+ALU+FPU、接口；**含内部组成总图/组件清单**，2026-12-01 已并入 core_components） |
 | `docs/memory/memory_spec.md` | 内存（4 核一对一接口 + 共享取指通道 + 测试内存模块：64KB / 字节使能 / 大端 / 24bit 指令存放） |
-| `docs/memory/global_mem_controller_spec.md` | **全局内存控制器**（GPU 顶层；分支 design/memory-decouple 设计中，端口/仲裁待细说） |
+| `docs/memory/global_mem_controller_spec.md` | **全局内存控制器**（GPU 顶层；端口/仲裁已定：16rw+7read 多端口、同址写按低端口优先、读广播；已落码 `src/memory.rs` + `src/gpu.rs` 驱动） |
 | `docs/warp/bru_spec.md` | BRU（分支端口 + 外部接口 + 内部逻辑：BRA/BRAF 收敛栈/CALL·RET/BRAP·REA） |
 | `docs/warp/pc_spec.md` | 程序计数器 PC（jump_req=1→跳转地址，否则+2，溢出置0） |
 | `docs/warp/warp_spec.md` | Warp 组成：4 核心 + BRU + PC + 内存接口 构成一个 warp |
 | `docs/warp/sync_spec.md` | **SYNC**（warp 间同步栅栏：warp 锁 PC+关使能+发 sync_req，全 warp 到齐后释放；逻辑行为描述，未落电路） |
-| `docs/warp/wcu_spec.md` | Warp 控制单元（工作/待机状态机、task 上升沿脉冲、init 复位、坐标寄存器） |
 | `docs/warp/warp_mem_if_spec.md` | **warp 级内存控制接口**（汇聚 4 核访存/栈/取指请求，warp 内仲裁后连全局内存控制器；同地址 STR 优先级 0>1>2>3 已定） |
 | `docs/warp/wcu_spec.md` | **Warp 控制单元 WCU**（工作/待机状态机；`core_status`×4 + `task` 入；`state`/`wcu_jump_addr`/`wcu_jump_req`/`pc_mux_sel` 出；停后待机、收任务再工作） |
 | `docs/gpu_spec.md` | **GPU 顶层**（端口 `start`/`done`/`cfg_addr`；内部=调度器 + 4 warp 槽位 + 全局内存控制器） |
@@ -49,7 +48,7 @@
 ## 3. 工程文件
 - 源码：`src/lib.rs` `src/regfile.rs` `src/alu.rs` `src/fpu.rs` `src/thread_core.rs` `src/bru.rs` `src/memory.rs` `src/system.rs`（核心模块已实现；已按用户要求移除单元测试，本地 `cargo build` 通过；编译执行仍以用户口令为准则）。
 - 指令集：`docs/指令集表.md`（24bit 编码，已逐条确认的权威表；原 `refs/GPU指令集.xlsx` 已于 2026-12-02 有意移除）。
-- 重读脚本：`tools/dump_xlsx.py`（因源 `.xlsx` 缺失已失效，待清理）。
+- 重读脚本：`tools/dump_xlsx.py`（因源 `.xlsx` 缺失已失效；2026-12-06 已删除，待随 `tools/` 一并提交）。
 - 工程：`Cargo.toml`、`README.md`。
 - 远程：`git remote` 指向 `ssh://git@ssh.github.com:443/FISHduoduo123/GPU-Simulator.git`（端口 443；`git push` 需 danger-full-access 权限，否则 msys sh 报 signal pipe 错）。
 
@@ -118,4 +117,4 @@
 - 2026-12-04：新增**交互式架构图** `docs/diagrams/architecture_gpu.html`（自包含 HTML，Archify 风格：缩放/平移/点击节点详情抽屉/8 步执行流高亮演示）；README 与本文件 §2 已登记。
 - 2026-12-04：README 内嵌 **架构图静态预览** `docs/diagrams/architecture_gpu.png`（无头 Edge 渲染截屏），点击图片跳转交互式 HTML。
 - 2026-12-03（追加）：**待落码待办闭环**——D4 SYNC、D5 WCU 坐标+init、D6 调度器链条、G1 start/done、G9+H2 任务复位均已实现（`src/gpu.rs`）；修复 SYNC 进入时 PC 前进；**CLI 新增 `gpu gpu` 子命令**逐周期打印调度器/每 warp(WCU·PC·BRU·每核)内部状态（`src/main.rs`）；README/open_items 同步。
-- 2026-12-05：**修复 `run`/`step` 非交互环境卡死**——`prompt_kernel_base` 改为 TTY 才交互询问；非 TTY（管道/重定向/无控制台）读一行有则用之、否则默认 0，绝不阻塞；新增 `--cfg-base <HEX>`（或 `--cfg-base=<HEX>`）直接指定 kernel 表基址跳过询问；dist 重新打包（gpu-v0.1.0-windows-x64.exe/zip）；README 同步。
+- 2026-12-05：**修复 `run`/`step` 非交互环境卡死**——`prompt_kernel_base` 改为 TTY 才交互询问；非 TTY（管道/重定向/无控制台）读一行有则用之、否则默认 0，绝不阻塞；新增 `--cfg-base <HEX>`（或 `--cfg-base=<HEX>`）直接指定 kernel 表基址跳过询问；dist 重新打包（gpu-v0.1.0-windows-x64.exe/zip）；README 同步。- 2026-12-06：**接管整理**——`cargo check` 通过；PROJECT_STATUS §2 修正（全局内存控制器行更新为已实现落码、删除 §2 重复的 wcu_spec 行）；`tools/dump_xlsx.py` 删除（F5 收口，工作区未提交）；`coding_roadmap.md` 状态刷新至 2026-12-06（WCU/调度器/全局内存/warp 内存接口均已落码）。
