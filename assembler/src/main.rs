@@ -1985,15 +1985,13 @@ fn warn_r15_dest(f1: u32, mnemonic: &str, line: usize) {
 
 /// 访存偏移：4bit（寄存器或整数）。
 fn mem_off(tok: &str, symbols: &HashMap<String, u16>, line: usize) -> Result<u32> {
-    // 若为寄存器则取 ; 否则取 4bit 整数
+    // 偏移量只能是寄存器 r0-r15（核把 field4 当寄存器索引读）；
+    // 裸整数会被编码成寄存器索引，悄悄读错寄存器，故直接报错。
+    let _ = symbols;
     if let Ok(v) = parse_reg(tok, line) {
         return Ok(v);
     }
-    let v = resolve_value(tok, symbols, line)?;
-    if v > 0xF {
-        return Err(AsmError::at(line, format!("访存偏移超出 4bit: {tok}")));
-    }
-    Ok(v)
+    Err(AsmError::at(line, format!("访存偏移必须为寄存器 r0-r15，得到: {tok}（偏移由寄存器提供）")))
 }
 
 #[cfg(test)]
@@ -2064,14 +2062,14 @@ mod tests_encode {
     }
     #[test]
     fn enc_mem_r15_dest_warns_but_encodes() {
-        // 目的寄存器 r15 只告警不报错，编码照常（LDR r15 r0 0 → f1=15, func=1）
+        // 目的寄存器 r15 只告警不报错，编码照常（LDR r15 r0 r0 → f1=15, func=1）
         assert_eq!(
-            encode_instr(&ins("LDR", &["r15", "r0", "0"]), &syms()).unwrap(),
+            encode_instr(&ins("LDR", &["r15", "r0", "r0"]), &syms()).unwrap(),
             0xA_F_0_0_0_1
         );
         // ATCAS 目的 r15 同样只告警
         assert_eq!(
-            encode_instr(&ins("ATCAS", &["r15", "r1", "r2", "0"]), &syms()).unwrap(),
+            encode_instr(&ins("ATCAS", &["r15", "r1", "r2", "r0"]), &syms()).unwrap(),
             0xA_F_1_2_0_6
         );
     }

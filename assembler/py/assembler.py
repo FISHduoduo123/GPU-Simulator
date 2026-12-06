@@ -1469,14 +1469,12 @@ def warn_r15_dest(f1, mnemonic, line):
 
 
 def mem_off(tok, symbols, line):
+    # 偏移量只能是寄存器 r0-r15（核把 field4 当寄存器索引读）；
+    # 裸整数会被编码成寄存器索引，悄悄读错寄存器，故直接报错。
     try:
         return parse_reg(tok, line)
     except AsmError:
-        pass
-    v = resolve_value(tok, symbols, line)
-    if v > 0xF:
-        raise at(line, "访存偏移超出 4bit: {}".format(tok))
-    return v
+        raise at(line, "访存偏移必须为寄存器 r0-r15（偏移由寄存器提供）: {}".format(tok))
 
 
 def encode_instr(instr, symbols):
