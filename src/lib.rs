@@ -17,6 +17,7 @@
 
 pub mod alu;
 pub mod bru;
+pub mod display;
 pub mod fpu;
 pub mod gpu;
 pub mod memory;
@@ -25,6 +26,7 @@ pub mod system;
 pub mod thread_core;
 
 pub use alu::{func as alu_func, ALU, AluResult, IntFlags};
+pub use display::Framebuffer;
 pub use bru::{BruCoreIn, BruOut, BRU};
 pub use fpu::{f32_to_half, ffunc, half_to_f32, FloatFlags, FpuResult, FPU};
 pub use gpu::{Dispatch, Gpu, GpuOut, Scheduler, Wcu, WcuState, Warp, NWARP};

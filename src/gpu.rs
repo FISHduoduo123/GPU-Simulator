@@ -7,6 +7,7 @@
 //! 这类请求在此被忽略（编译器不应生成）。
 
 use crate::bru::{BRU, BruCoreIn};
+use crate::display::Framebuffer;
 use crate::memory::{Memory, RdPort, RwPort, BE_CORE, BE_FETCH, N_RD_PORTS, N_RW_PORTS};
 use crate::thread_core::{op, warp_thread_id, CycleOut, ThreadCore, STATUS_NORMAL};
 
@@ -302,6 +303,8 @@ pub struct Gpu {
     pub cfg_base: u16,
     /// 统一内存（指令 + 数据同源）。
     pub mem: Memory,
+    /// 显存显示屏监听器（spec: docs/display_spec.md）：与内存同步的 256×128 RGB565 帧缓冲。
+    pub display: Framebuffer,
     pub sched: Scheduler,
     pub warps: [Warp; NWARP],
     pub running: bool,
@@ -325,6 +328,7 @@ impl Gpu {
         Self {
             cfg_base,
             mem: Memory::new(mem_words),
+            display: Framebuffer::new(),
             sched: Scheduler::new(),
             warps,
             running: false,
@@ -337,6 +341,10 @@ impl Gpu {
     /// 用已装载好的内存构造 GPU（用于从 .hex/汇编程序镜像启动）。
     pub fn with_memory(mem: Memory, cfg_base: u16) -> Self {
         let mut g = Self::new(0, cfg_base);
+        // 镜像预装的显存内容（如 .hex 里的 0x8000+ 段）同步进帧缓冲
+        let mut disp = Framebuffer::new();
+        disp.sync_from_memory(|a| mem.peek((a & 0xFFFF) as usize));
+        g.display = disp;
         g.mem = mem;
         g
     }
@@ -477,7 +485,13 @@ impl Gpu {
 
         // 6) 多端口内存单周期：先读（旧值，同址端口广播），后写（同址写按端口号低者优先）
         let (rwdata, _rd) = self.mem.read_ports(&rwp, &[RdPort::default(); N_RD_PORTS]);
-        self.mem.write_ports(&rwp);
+        let won = self.mem.write_ports(&rwp);
+        // 6b) 显存监听：把仲裁后实际落盘的写同步进帧缓冲（spec: 每写显存的周期后生效）
+        for (i, p) in rwp.iter().enumerate() {
+            if won[i] {
+                self.display.apply_write(p.addr, p.be, p.wdata);
+            }
+        }
         for k in 0..NWARP {
             if self.warps[k].wcu.state != WcuState::Work || self.warps[k].freeze {
                 continue;

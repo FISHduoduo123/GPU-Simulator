@@ -11,7 +11,364 @@
 use std::io::{self, IsTerminal, Write};
 use std::process::ExitCode;
 
-use gpu_core::{Gpu, GpuOut, Memory, enc, enc_ldi, op};
+use gpu_core::{Framebuffer, Gpu, GpuOut, Memory, enc, enc_ldi, op};
+
+// ---------------------------------------------------------------------------
+// 显存显示屏窗口（Win32 FFI，零依赖，见 docs/display_spec.md）
+// ---------------------------------------------------------------------------
+mod win32_display {
+    use std::cell::RefCell;
+
+    use crate::Framebuffer;
+
+    const WS_OVERLAPPEDWINDOW: u32 = 0x00CF_0000;
+    const WM_CLOSE: u32 = 0x0010;
+    const WM_DESTROY: u32 = 0x0002;
+    const WM_ERASEBKGND: u32 = 0x0014;
+    const WM_PAINT: u32 = 0x000F;
+    const WM_QUIT: u32 = 0x0012;
+    const PM_REMOVE: u32 = 0x0001;
+    const CS_HREDRAW: u32 = 0x0002;
+    const CS_VREDRAW: u32 = 0x0001;
+    const SW_SHOW: i32 = 5;
+    const SRCCOPY: u32 = 0x00CC_0020;
+    const BI_RGB: u32 = 0;
+    const DIB_RGB_COLORS: u32 = 0;
+    const BLACK_BRUSH: i32 = 4;
+
+    thread_local! {
+        /// 最新一帧 BGRX（0x00BBGGRR）像素，wndproc 的 WM_PAINT 用它重绘。
+        static PIXELS: RefCell<Vec<u32>> = const { RefCell::new(Vec::new()) };
+    }
+
+    #[repr(C)]
+    struct WndClassW {
+        style: u32,
+        lpfn_wnd_proc: Option<unsafe extern "system" fn(isize, u32, usize, isize) -> isize>,
+        cb_cls_extra: i32,
+        cb_wnd_extra: i32,
+        h_instance: isize,
+        h_icon: isize,
+        h_cursor: isize,
+        hbr_background: isize,
+        lpsz_menu_name: *const u16,
+        lpsz_class_name: *const u16,
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct Point {
+        x: i32,
+        y: i32,
+    }
+
+    #[repr(C)]
+    struct Msg {
+        hwnd: isize,
+        message: u32,
+        w_param: usize,
+        l_param: isize,
+        time: u32,
+        pt: Point,
+    }
+
+    #[repr(C)]
+    struct BitmapInfoHeader {
+        bi_size: u32,
+        bi_width: i32,
+        bi_height: i32,
+        bi_planes: u16,
+        bi_bit_count: u16,
+        bi_compression: u32,
+        bi_size_image: u32,
+        bi_x_pels: i32,
+        bi_y_pels: i32,
+        bi_clr_used: u32,
+        bi_clr_important: u32,
+    }
+
+    #[repr(C)]
+    struct BitmapInfo {
+        bmi_header: BitmapInfoHeader,
+    }
+
+    #[repr(C)]
+    #[derive(Default, Clone, Copy)]
+    struct Rect {
+        left: i32,
+        top: i32,
+        right: i32,
+        bottom: i32,
+    }
+
+    #[repr(C)]
+    struct PaintStruct {
+        hdc: isize,
+        f_erase: i32,
+        rc_paint: Rect,
+        f_restore: i32,
+        f_inc_update: i32,
+        rgb_reserved: [u8; 32],
+    }
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn RegisterClassW(lp_wnd_class: *const WndClassW) -> u16;
+        fn CreateWindowExW(
+            dw_ex_style: u32,
+            lp_class_name: *const u16,
+            lp_window_name: *const u16,
+            dw_style: u32,
+            x: i32,
+            y: i32,
+            n_width: i32,
+            n_height: i32,
+            h_wnd_parent: isize,
+            h_menu: isize,
+            h_instance: isize,
+            lp_param: isize,
+        ) -> isize;
+        fn ShowWindow(h_wnd: isize, n_cmd_show: i32) -> i32;
+        fn PeekMessageW(lp_msg: *mut Msg, h_wnd: isize, min: u32, max: u32, remove: u32) -> i32;
+        fn TranslateMessage(lp_msg: *const Msg) -> i32;
+        fn DispatchMessageW(lp_msg: *const Msg) -> isize;
+        fn DefWindowProcW(h_wnd: isize, msg: u32, w_param: usize, l_param: isize) -> isize;
+        fn PostQuitMessage(n_exit_code: i32);
+        fn DestroyWindow(h_wnd: isize) -> i32;
+        fn GetDC(h_wnd: isize) -> isize;
+        fn ReleaseDC(h_wnd: isize, h_dc: isize) -> i32;
+        fn GetClientRect(h_wnd: isize, lp_rect: *mut Rect) -> i32;
+        fn AdjustWindowRect(lp_rect: *mut Rect, dw_style: u32, b_menu: i32) -> i32;
+        fn BeginPaint(h_wnd: isize, lp_paint: *mut PaintStruct) -> isize;
+        fn EndPaint(h_wnd: isize, lp_paint: *const PaintStruct) -> i32;
+        fn GetStockObject(i: i32) -> isize;
+    }
+
+    #[link(name = "gdi32")]
+    extern "system" {
+        fn StretchDIBits(
+            hdc: isize,
+            x_dest: i32,
+            y_dest: i32,
+            w_dest: i32,
+            h_dest: i32,
+            x_src: i32,
+            y_src: i32,
+            w_src: i32,
+            h_src: i32,
+            lp_bits: *const u32,
+            lp_bmi: *const BitmapInfo,
+            i_usage: u32,
+            rop: u32,
+        ) -> i32;
+    }
+
+    fn wide(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    const W: u32 = 256;
+    const H: u32 = 128;
+    const SCALE: i32 = 4;
+
+    unsafe extern "system" fn wnd_proc(hwnd: isize, msg: u32, w_param: usize, l_param: isize) -> isize {
+        match msg {
+            WM_CLOSE => {
+                DestroyWindow(hwnd);
+                0
+            }
+            WM_DESTROY => {
+                PostQuitMessage(0);
+                0
+            }
+            WM_ERASEBKGND => 1, // 自己画，不让系统擦底色闪烁
+            WM_PAINT => {
+                let mut ps = PaintStruct {
+                    hdc: 0,
+                    f_erase: 0,
+                    rc_paint: Rect::default(),
+                    f_restore: 0,
+                    f_inc_update: 0,
+                    rgb_reserved: [0; 32],
+                };
+                let hdc = BeginPaint(hwnd, &mut ps);
+                draw_client(hwnd, hdc);
+                EndPaint(hwnd, &ps);
+                0
+            }
+            _ => DefWindowProcW(hwnd, msg, w_param, l_param),
+        }
+    }
+
+    /// 把 framebuffer 拉伸铺满客户区（处理窗口缩放）。
+    unsafe fn draw_client(hwnd: isize, hdc: isize) {
+        let pixels = PIXELS.with(|p| p.borrow().clone());
+        if pixels.len() != (W * H) as usize {
+            return;
+        }
+        let mut rc = Rect::default();
+        if GetClientRect(hwnd, &mut rc) == 0 {
+            return;
+        }
+        let cw = (rc.right - rc.left).max(1);
+        let ch = (rc.bottom - rc.top).max(1);
+        // 负 bi_height = 自上而下 DIB（第 0 行即顶端）
+        let bmi = BitmapInfo {
+            bmi_header: BitmapInfoHeader {
+                bi_size: std::mem::size_of::<BitmapInfoHeader>() as u32,
+                bi_width: W as i32,
+                bi_height: -(H as i32),
+                bi_planes: 1,
+                bi_bit_count: 32,
+                bi_compression: BI_RGB,
+                bi_size_image: 0,
+                bi_x_pels: 0,
+                bi_y_pels: 0,
+                bi_clr_used: 0,
+                bi_clr_important: 0,
+            },
+        };
+        StretchDIBits(
+            hdc,
+            0,
+            0,
+            cw,
+            ch,
+            0,
+            0,
+            W as i32,
+            H as i32,
+            pixels.as_ptr(),
+            &bmi,
+            DIB_RGB_COLORS,
+            SRCCOPY,
+        );
+    }
+
+    /// 显存窗口：256×128 画布、4 倍放大（客户区 1024×512），标题 `gpu-display`。
+    pub struct DisplayWindow {
+        hwnd: isize,
+        open: bool,
+    }
+
+    impl DisplayWindow {
+        /// 打开窗口；失败返回 `None`（不影响模拟，静默降级为无窗模式）。
+        pub fn open() -> Option<Self> {
+            unsafe {
+                let class_name = wide("GpuDisplayWindowClass");
+                let title = wide("gpu-display");
+                let wc = WndClassW {
+                    style: CS_HREDRAW | CS_VREDRAW,
+                    lpfn_wnd_proc: Some(wnd_proc),
+                    cb_cls_extra: 0,
+                    cb_wnd_extra: 0,
+                    h_instance: 0,
+                    h_icon: 0,
+                    h_cursor: 0,
+                    hbr_background: GetStockObject(BLACK_BRUSH),
+                    lpsz_menu_name: std::ptr::null(),
+                    lpsz_class_name: class_name.as_ptr(),
+                };
+                let atom = RegisterClassW(&wc);
+                if atom == 0 {
+                    eprintln!("[display] RegisterClassW 失败，显示窗口不可用");
+                    return None;
+                }
+                let mut rc = Rect {
+                    left: 0,
+                    top: 0,
+                    right: W as i32 * SCALE,
+                    bottom: H as i32 * SCALE,
+                };
+                AdjustWindowRect(&mut rc, WS_OVERLAPPEDWINDOW, 0);
+                let hwnd = CreateWindowExW(
+                    0,
+                    class_name.as_ptr(),
+                    title.as_ptr(),
+                    WS_OVERLAPPEDWINDOW,
+                    100,
+                    100,
+                    rc.right - rc.left,
+                    rc.bottom - rc.top,
+                    0,
+                    0,
+                    0,
+                    0,
+                );
+                if hwnd == 0 {
+                    eprintln!("[display] CreateWindowExW 失败，显示窗口不可用");
+                    return None;
+                }
+                ShowWindow(hwnd, SW_SHOW);
+                Some(Self { hwnd, open: true })
+            }
+        }
+
+        /// 窗口是否还开着。
+        pub fn is_open(&self) -> bool {
+            self.open
+        }
+
+        /// 刷入最新帧并处理窗口消息；窗口已关闭则不做事。
+        pub fn pump_and_present(&mut self, frame: &Framebuffer) {
+            if !self.open {
+                return;
+            }
+            let mut pixels = Vec::with_capacity(256 * 128);
+            frame.fill_bgra32(&mut pixels);
+            unsafe {
+                PIXELS.with(|p| *p.borrow_mut() = pixels);
+                let mut msg = Msg {
+                    hwnd: 0,
+                    message: 0,
+                    w_param: 0,
+                    l_param: 0,
+                    time: 0,
+                    pt: Point::default(),
+                };
+                while PeekMessageW(&mut msg, 0, 0, 0, PM_REMOVE) != 0 {
+                    if msg.message == WM_QUIT {
+                        self.open = false;
+                        return;
+                    }
+                    TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+                let hdc = GetDC(self.hwnd);
+                if hdc != 0 {
+                    draw_client(self.hwnd, hdc);
+                    ReleaseDC(self.hwnd, hdc);
+                }
+            }
+        }
+
+        /// 只处理消息（模拟已结束、画面不再变化时用）；`false` = 用户已关窗。
+        pub fn pump(&mut self) -> bool {
+            if !self.open {
+                return false;
+            }
+            unsafe {
+                let mut msg = Msg {
+                    hwnd: 0,
+                    message: 0,
+                    w_param: 0,
+                    l_param: 0,
+                    time: 0,
+                    pt: Point::default(),
+                };
+                while PeekMessageW(&mut msg, 0, 0, 0, PM_REMOVE) != 0 {
+                    if msg.message == WM_QUIT {
+                        self.open = false;
+                        return false;
+                    }
+                    TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+            }
+            self.open
+        }
+    }
+}
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -119,9 +476,28 @@ fn run_device(args: &[String], step_mode: bool) -> ExitCode {
     let mut g = Gpu::with_memory(mem, cfg_base);
     println!("== GPU 设备：{}，kernel 表基址=0x{:04X}，最大 {} 周期 ==", desc, cfg_base, maxcycles);
 
+    // 显存显示屏：仅 run 模式开窗（step 保持终端单步体验）；关窗 = 退出进程
+    let mut display = if step_mode {
+        None
+    } else {
+        win32_display::DisplayWindow::open()
+    };
+    if let Some(d) = display.as_mut() {
+        d.pump_and_present(&g.display); // 初始帧（全黑或镜像内容）
+    }
+
+    let mut window_closed = false;
     let mut out = g.step(true); // 回车 → 一次 start 上升沿
     print_gpu(&g, &out);
     loop {
+        if let Some(d) = display.as_mut() {
+            d.pump_and_present(&g.display);
+            if !d.is_open() {
+                println!("[窗口已关闭] 退出（已运行 {} 周期）", out.cycle);
+                window_closed = true;
+                break;
+            }
+        }
         if out.done {
             println!("[done] 已在周期 {} 完成", out.cycle);
             break;
@@ -138,6 +514,15 @@ fn run_device(args: &[String], step_mode: bool) -> ExitCode {
         }
         out = g.step(false);
         print_gpu(&g, &out);
+    }
+    // 模拟结束但窗口还开着：保持显示直到用户关闭（spec：关窗 = 退出进程）
+    if !window_closed {
+        if let Some(d) = display.as_mut() {
+            println!("[窗口保持] 关闭 gpu-display 窗口退出");
+            while d.pump() {
+                std::thread::sleep(std::time::Duration::from_millis(30));
+            }
+        }
     }
     ExitCode::SUCCESS
 }
