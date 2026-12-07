@@ -168,7 +168,7 @@ impl Warp {
 // ---------------------------------------------------------------------------
 #[derive(Debug, Clone)]
 pub struct Scheduler {
-    /// 配置项：cfg0=代码起始地址 / cfg1=下一个 kernel 列表基址(0=结束) / cfg2,3=block_x,block_y / cfg4,5=grid_x,grid_y。
+    /// 配置项：cfg0=代码起始地址 / cfg1=下一个 kernel 列表基址(0=结束) / cfg2,3=grid_x,grid_y / cfg4,5=block_x,block_y（与汇编器启动列表区顺序一致）。
     pub cfg: [u16; 6],
     pub cfg_loaded: bool,
     /// 派发光标（0 基）。
@@ -220,8 +220,8 @@ impl Scheduler {
         }
         let (_rw, rd) = mem.read_ports(&[RwPort::default(); N_RW_PORTS], &rdp);
         let r0 = rd[4]; // 低=代码起始, 高=下一个 kernel 列表
-        let r1 = rd[5]; // block_x, block_y
-        let r2 = rd[6]; // grid_x, grid_y
+        let r1 = rd[5]; // grid_x, grid_y
+        let r2 = rd[6]; // block_x, block_y
         self.cfg[0] = r0 as u16;
         self.cfg[1] = (r0 >> 16) as u16;
         self.cfg[2] = r1 as u16;
@@ -246,18 +246,18 @@ impl Scheduler {
             if !warps_standby[k] {
                 continue;
             }
-            if ny > self.cfg[3] {
+            if ny > self.cfg[5] {
                 break; // block 派完
             }
             out[k] = Some(Dispatch {
                 addr: self.cfg[0],
                 block_x_id: nx,
                 block_y_id: ny,
-                grid_x: self.cfg[4],
-                grid_y: self.cfg[5],
+                grid_x: self.cfg[2],
+                grid_y: self.cfg[3],
             });
             nx = nx.wrapping_add(1);
-            if nx > self.cfg[2] {
+            if nx > self.cfg[4] {
                 nx = 0;
                 ny = ny.wrapping_add(1);
             }
@@ -403,7 +403,7 @@ impl Gpu {
         let base_ny = self.sched.nxt_y;
         let disp = self.sched.dispatch(standby);
         let dispatched = disp.iter().filter(|d| d.is_some()).count();
-        self.sched.commit_dispatch(dispatched, self.sched.cfg[2], self.sched.cfg[3], base_nx, base_ny);
+        self.sched.commit_dispatch(dispatched, self.sched.cfg[4], self.sched.cfg[5], base_nx, base_ny);
 
         // 3) WCU 推进 + init 脉冲（task 上升沿）
         let mut init_pulse = [false; NWARP];
@@ -627,14 +627,13 @@ mod tests {
     fn mem_with_hlt(op: u32) -> Memory {
         // 统一内存：启动列表 @0x0000（halfword 地址），代码 @0x0010：一条 HLT/DONE
         // 启动列表布局（与汇编器 .CONFIG 产物一致）：h0=code, h1=next, h2=grid_x, h3=grid_y, h4=block_x, h5=block_y
-        // 注意：模拟器 dispatch 当前用 cfg[2]/cfg[3]（=h2/h3 = grid_x/grid_y）作派发边界，
-        //       用 cfg[4]/cfg[5]（=block_x/block_y）透传给 warp 作为 grid 坐标。
-        //       此处两份值都填 1（2×2 语义：4 个 block → 4 个 warp 各领一个），与 1×1 语义同时成立。
+        // 派发边界用 cfg[4]/cfg[5]（=block_x/block_y），grid_x/grid_y（cfg[2]/cfg[3]）透传给 warp。
+        // 此处两份值都填 1（grid 1×1、block 0..=1 → 2×2 = 4 个 block → 4 个 warp 各领一个）。
         let mut mem = Memory::new(64);
         mem.write(0x0000, 0x0010); // h0 = code_start = 0x0010
         mem.write(0x0001, 0x0000); // h1 = next = 0
-        mem.write(0x0002, 0x0001); // h2 = grid_x（dispatch x 边界 = 1 → 2 列）
-        mem.write(0x0003, 0x0001); // h3 = grid_y（dispatch y 边界 = 1 → 2 行）
+        mem.write(0x0002, 0x0001); // h2 = grid_x（透传给 warp）
+        mem.write(0x0003, 0x0001); // h3 = grid_y（透传给 warp）
         mem.write(0x0004, 0x0001); // h4 = block_x
         mem.write(0x0005, 0x0001); // h5 = block_y
         mem.write(0x0010, (op >> 8) as u16);

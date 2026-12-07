@@ -164,13 +164,14 @@ pub struct KernelConfig {
 }
 
 impl KernelConfig {
-    /// block 数量（x 方向）= grid_x ÷ warp_thread_x。
+    /// block_x（x 方向）：0 基最大坐标 = grid_x ÷ warp_thread_x − 1（0,0 表示 1 个 block）。
+    /// 调用方须保证 grid_x ≥ warp_thread_x（已在校验阶段拦截）。
     pub fn block_x(&self) -> u32 {
-        self.grid_x / self.warp_thread_x
+        self.grid_x / self.warp_thread_x - 1
     }
-    /// block 数量（y 方向）= grid_y ÷ warp_thread_y。
+    /// block_y（y 方向）：0 基最大坐标 = grid_y ÷ warp_thread_y − 1。
     pub fn block_y(&self) -> u32 {
-        self.grid_y / self.warp_thread_y
+        self.grid_y / self.warp_thread_y - 1
     }
     /// 空白模板（`.CONFIG` 行创建，后续 `key = value` 逐项填充）。
     fn empty(line: usize) -> Self {
@@ -2588,8 +2589,8 @@ mod tests_parse {
         assert_eq!(cfg.warp_thread_x, 8);
         assert_eq!(cfg.warp_thread_y, 4);
         assert_eq!(cfg.next_kernel.as_deref(), Some("mat_add"));
-        assert_eq!(cfg.block_x(), 4);
-        assert_eq!(cfg.block_y(), 4);
+        assert_eq!(cfg.block_x(), 3);
+        assert_eq!(cfg.block_y(), 3);
         // 后续 DONE 仍是指令，不是配置
         assert_eq!(p.kernels[0].instrs.len(), 1);
         assert_eq!(p.kernels[0].instrs[0].mnemonic, "DONE");
@@ -3482,6 +3483,17 @@ pub fn compile(source: &str, base_dir: &Path) -> Result<Artifact> {
                     ),
                 ));
             }
+            if cfg.grid_x / cfg.warp_thread_x == 0 || cfg.grid_y / cfg.warp_thread_y == 0 {
+                return Err(AsmError::at(
+                    cfg.line,
+                    format!(
+                        ".kernel {} 的 grid（{}x{}）小于 warp_thread（{}x{}），放不下至少一个 block",
+                        kernel.name,
+                        cfg.grid_x, cfg.grid_y,
+                        cfg.warp_thread_x, cfg.warp_thread_y
+                    ),
+                ));
+            }
             if cfg.grid_x % cfg.warp_thread_x != 0 || cfg.grid_y % cfg.warp_thread_y != 0 {
                 eprintln!(
                     "[assembler] 警告: 行 {}: kernel {} 的 grid 不能被 warp_thread 整除，block 数按整数除法截断",
@@ -3658,16 +3670,16 @@ DONE
         assert_eq!(a.words[b0 + 1], 14, "k0 next = k1 启动列表基址");
         assert_eq!(a.words[b0 + 2], 32, "k0 grid_x");
         assert_eq!(a.words[b0 + 3], 16, "k0 grid_y");
-        assert_eq!(a.words[b0 + 4], 4, "k0 block_x = 32/8");
-        assert_eq!(a.words[b0 + 5], 4, "k0 block_y = 16/4");
+        assert_eq!(a.words[b0 + 4], 3, "k0 block_x = 32/8 - 1");
+        assert_eq!(a.words[b0 + 5], 3, "k0 block_y = 16/4 - 1");
         // k1(mat_scale) 启动列表 @14：代码起始=20，next=0（链尾）
         let b1 = 14usize;
         assert_eq!(a.words[b1], 20, "k1 代码起始地址");
         assert_eq!(a.words[b1 + 1], 0, "k1 next = 链尾");
         assert_eq!(a.words[b1 + 2], 8, "k1 grid_x");
         assert_eq!(a.words[b1 + 3], 8, "k1 grid_y");
-        assert_eq!(a.words[b1 + 4], 1, "k1 block_x = 8/8");
-        assert_eq!(a.words[b1 + 5], 2, "k1 block_y = 8/4");
+        assert_eq!(a.words[b1 + 4], 0, "k1 block_x = 8/8 - 1");
+        assert_eq!(a.words[b1 + 5], 1, "k1 block_y = 8/4 - 1");
         // 每个 kernel 都有启动列表区区域记录
         let names: Vec<&str> = a.regions.iter().map(|r| r.name.as_str()).collect();
         assert!(names.contains(&"kernel0 启动列表区:mat_add"), "{names:?}");
