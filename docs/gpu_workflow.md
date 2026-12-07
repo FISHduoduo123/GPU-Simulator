@@ -52,8 +52,8 @@ Standby（待机）--task 上升沿--> Work（工作）--4 核全 status≠00-->
 ## 4 逐周期动作（对齐 `src/gpu.rs::step`）
 
 1. **start 上升沿** → 复位 4 warp + 调度器，调度器 `start(cfg_base)`（待读配置）。
-2. **读配置**（单拍组合，调度器 `load_cfg`）：读 `base、base+2、base+4` 三个 32bit → 拆 6 寄存器 `cfg0..5`（code_start / next / block_x / block_y / grid_x / grid_y）。
-3. **派发**（先判断→再派发→下沿更新计数，G4）：对每个 WCU `state=Standby` 槽位，发下一个 `(cnt_x,cnt_y)` block 的任务包（`task` 脉冲 + `task_addr=cfg0` + 坐标 cfg4/5、当前位置）；`cnt_x+1`，`cnt_x>block_x` 则换行 `cnt_y+1`、`cnt_x=0`。
+2. **读配置**（单拍组合，调度器 `load_cfg`）：读 `base、base+2、base+4` 三个 32bit → 拆 6 寄存器 `cfg0..5`（code_start / next / grid_x / grid_y / block_x / block_y）。
+3. **派发**（先判断→再派发→下沿更新计数，G4）：对每个 WCU `state=Standby` 槽位，发下一个 `(cnt_x,cnt_y)` block 的任务包（`task` 脉冲 + `task_addr=cfg0` + grid=cfg2/3、位置=cnt_x/cnt_y）；`cnt_x+1`，`cnt_x>block_x` 则换行 `cnt_y+1`、`cnt_x=0`。
 4. **WCU 收 task 上升沿**：Standby→Work、锁存坐标寄存器、`mem_en=1`、发 `init` 1 拍、跳 PC=`task_addr`（G5/G7/G9）。
 5. **init 1 拍**：复位 BRU（清收敛/调用栈、`en=1111`）与 4 核，PC 置入口。
 6. **取指 + 执行**（SIMT 锁步）：`fetch = 大端 read32be(pc,BE_FETCH)>>8`；4 核 `cycle(en, instr)`。

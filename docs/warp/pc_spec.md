@@ -30,13 +30,14 @@
   - 否则 `next_pc = pc + 2`；若 `pc+2` 超过 `0xFFFF`，**置 0**（不是自然回绕）。
 - 步长恒为 **+2**（16bit 指令占 2 个地址空间）。
 
-## 4. 待确认 / 悬置
-- 停机（halted/done）时 PC 是否保持。
-- 16bit PC 地址空间与 17bit 数据访存地址的口径（见 `docs/open_items.md`）。
-- 项目级：接口形态/运行方式/验收标准（`docs/open_items.md` E1–E3）。
+## 4. 已定
+- 停机（halted/done）时 PC **保持原值**：WCU 转待机或 freeze 时 `gpu.rs` 不推进 PC（仅 `Work && !freeze && mem_en` 路径更新 PC）；下一 block 由 init 脉冲把 PC 置为 `task_addr`。
+- 16bit PC 与「17bit 访存口径」：**不存在 17bit 口径**——内存为 16bit 半字寻址（`memory_spec.md`），PC 16bit，取指 `g_raddr[16]=0`（`docs/open_items.md` A4），全系统统一 16bit 半字口径。
+- 项目级（未定，待用户）：接口形态/运行方式/验收标准（`docs/open_items.md` E1–E3）。
 
 ## 5. 变更记录
 - 2026-11-24：创建；确认 16bit、异步复位 0、`jump_req` 语义、+2 步长、溢出置 0、无使能端口。
 - 2026-11-25：明确取指地址映射 `pc[15:0]→g_raddr[15:0]`、`g_raddr[16]=0`；PC 步长仍 +2。
 - 2026-11-26：统一文档格式。
 - 2026-12-01：**跳转地址源改经二选一 mux**——新增输入 `pc_mux_sel`（来自 WCU）：`0`=BRU `bru_jump_addr` / `1`=WCU `wcu_jump_addr`（`docs/warp/wcu_spec.md` §3.3）。
+- 2026-12-07：§4 悬置清空——停机 PC 保持（gpu.rs 推进条件）、口径统一 16bit 半字，均按已实现/已定结论落档。

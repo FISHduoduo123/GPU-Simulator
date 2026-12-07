@@ -33,7 +33,7 @@
 | `docs/warp/warp_mem_if_spec.md` | **warp 级内存控制接口**（汇聚 4 核访存/栈/取指请求，warp 内仲裁后连全局内存控制器；同地址 STR 优先级 0>1>2>3 已定） |
 | `docs/warp/wcu_spec.md` | **Warp 控制单元 WCU**（工作/待机状态机；`core_status`×4 + `task` 入；`state`/`wcu_jump_addr`/`wcu_jump_req`/`pc_mux_sel` 出；停后待机、收任务再工作） |
 | `docs/gpu_spec.md` | **GPU 顶层**（端口 `start`/`done`/`cfg_addr`；内部=调度器 + 4 warp 槽位 + 全局内存控制器） |
-| `docs/scheduler_spec.md` | **GPU 全局调度器**（block→4 个 warp 槽位，FIFO；**2026-12-02 输出已定**=4 个任务包端口固定对应 4 槽位，每端口 task/task_addr/grid/block 坐标，不含 warp_id；派发看槽位 WCU `state=待机`；**新增 3×32bit 读数据口 + 3×16bit 读地址口 + 16bit `cfg_base_addr`**；读配置项：`addr/addr+2/addr+4`→3 读口，32bit 按高16/低16 拆入 6 个寄存器（代码起始/下个 kernel 列表/block_xy/grid_xy）；block 配置列表格式已定（汇编器产出，待对齐）） |
+| `docs/scheduler_spec.md` | **GPU 全局调度器**（block→4 个 warp 槽位，FIFO；**2026-12-02 输出已定**=4 个任务包端口固定对应 4 槽位，每端口 task/task_addr/grid/block 坐标，不含 warp_id；派发看槽位 WCU `state=待机`；**新增 3×32bit 读数据口 + 3×16bit 读地址口 + 16bit `cfg_base_addr`**；读配置项：`addr/addr+2/addr+4`→3 读口，32bit 按高16/低16 拆入 6 个寄存器（代码起始/下个 kernel 列表/grid_xy/block_xy）；block 配置列表格式已定（汇编器产出，cfg 顺序 2026-12-07 裁定以汇编器发射顺序为准）） |
 | `docs/coding_roadmap.md` | 编码就绪清单（模块↔源码↔规格、顺序、测试点、待确认项汇总） |
 | `docs/open_items.md` | **架构待办总表**（跨文档未完成项 A–E 分类汇总） |
 | `docs/指令集表.md` | **指令集表**（24bit 编码权威字段表：位布局 op=I[23:20] + f1..f5、各指令字段语义、取指/PC 对齐；已由用户逐条确认） |
@@ -118,3 +118,5 @@
 - 2026-12-04：README 内嵌 **架构图静态预览** `docs/diagrams/architecture_gpu.png`（无头 Edge 渲染截屏），点击图片跳转交互式 HTML。
 - 2026-12-03（追加）：**待落码待办闭环**——D4 SYNC、D5 WCU 坐标+init、D6 调度器链条、G1 start/done、G9+H2 任务复位均已实现（`src/gpu.rs`）；修复 SYNC 进入时 PC 前进；**CLI 新增 `gpu gpu` 子命令**逐周期打印调度器/每 warp(WCU·PC·BRU·每核)内部状态（`src/main.rs`）；README/open_items 同步。
 - 2026-12-05：**修复 `run`/`step` 非交互环境卡死**——`prompt_kernel_base` 改为 TTY 才交互询问；非 TTY（管道/重定向/无控制台）读一行有则用之、否则默认 0，绝不阻塞；新增 `--cfg-base <HEX>`（或 `--cfg-base=<HEX>`）直接指定 kernel 表基址跳过询问；dist 重新打包（gpu-v0.1.0-windows-x64.exe/zip）；README 同步。- 2026-12-06：**接管整理**——`cargo check` 通过；PROJECT_STATUS §2 修正（全局内存控制器行更新为已实现落码、删除 §2 重复的 wcu_spec 行）；`tools/dump_xlsx.py` 删除（F5 收口，工作区未提交）；`coding_roadmap.md` 状态刷新至 2026-12-06（WCU/调度器/全局内存/warp 内存接口均已落码）。
+- 2026-12-07：**block 字段 0 基化**——汇编器 `block_x/block_y` 改为 `grid/warp_thread − 1`（0 基最大坐标，G2），grid<warp_thread 时报错；调度器 cfg 顺序裁定以汇编器发射顺序为准（cfg2/3=grid、cfg4/5=block，派发边界=cfg4/5，`gpu.rs` 已修正）；旧 `.hex`（count 语义）off-by-one，需重新汇编；README/README.dist 的 block/grid cfg 标注纠正。
+- 2026-12-07：**悬置项大清扫**——各 spec 悬置节按已定/已实现核对关闭（gpu/warp_mem_if/memory/global_mem_controller/thread_core/bru/pc/sync 全部清空，含 PC 停机保持、flags_valid 语义、16bit 半字寻址统一、SYNC 全局栅栏同拍释放、16rw+7read 仲裁口径等派生结论）；仅余 E1–E3 项目级（用户拍板）、F4 Mermaid、汇编器联调、BRU 溢出/原子=本期不实现；open_items D1/D2/H1/H5/H6 关闭。

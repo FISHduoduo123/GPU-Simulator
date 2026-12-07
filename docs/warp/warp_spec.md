@@ -31,10 +31,10 @@
 - 4 核锁步：同一 PC 取同一条指令，由各自 `en` 决定是否执行。
 - BRU 汇总分支请求、判定条件、给出新 PC 与 4 核使能（详见 `docs/warp/bru_spec.md`）。
 
-## 4. 待确认 / 悬置
-- **warp 与外部接口（2026-11-28 分支 design/memory-decouple 设计中）**：把**整个统一内存与 warp 的连接断开**（取指 + 访存），内存上移到 **GPU 全局级**（见 [`docs/memory/global_mem_controller_spec.md`](docs/memory/global_mem_controller_spec.md)）；warp 通过**warp 级内存控制接口**连接**全局内存控制器**（见 [`docs/warp/warp_mem_if_spec.md`](docs/warp/warp_mem_if_spec.md)），取指按原方式（PC 在 warp 内）。端口待细说。
-- warp 内访存冲突仲裁（同拍同地址）：规则已在 [`docs/warp/warp_mem_if_spec.md`](docs/warp/warp_mem_if_spec.md) §3.1 落定（STR 同地址只选优先级最高核 0>1>2>3，其余静默丢弃；LDR 同地址 4 核都读），实现待写代码。
-- 项目级：接口形态/运行方式/验收标准（`docs/open_items.md` E1–E3）。
+## 4. 已定 / 已实现
+- warp 与外部接口：**已实现（2026-12-04，design/memory-decouple 落地）**——统一内存挂在 GPU 顶层（`src/gpu.rs`），warp 不持有内存；取指（4 端口 addr=pc）与访存经 warp 内存接口出入全局控制器（[`docs/warp/warp_mem_if_spec.md`](docs/warp/warp_mem_if_spec.md)）。
+- warp 内访存冲突仲裁：**已实现**——同拍同地址 STR 按核 0>1>2>3 优先（低优先级静默丢弃）；同址 LDR 广播；读写同址读旧值（G10）（`src/gpu.rs`）。
+- 项目级（未定，待用户）：接口形态/运行方式/验收标准（`docs/open_items.md` E1–E3）。
 
 ## 5. 变更记录
 - 2026-11-25：创建；确认 warp 组成。
@@ -46,3 +46,4 @@
 - 2026-12-01（追加）：WCU 新增**地址读取端口 `task_addr`**（来自全局调度器的 kernel 地址，原样输出给 PC）与 **4 个坐标端口** `grid_x/grid_y/block_x/block_y`（16bit）；**warp 级端口集合 = WCU 端口 ∪ warp 内存控制器端口**。
 - 2026-12-01（追加）：坐标经 WCU **四个坐标输出端口** `wcu_block_x/wcu_block_y/wcu_grid_x/wcu_grid_y` 原样送出，作为 4 核 **MOV type 0011–0110** 的数据源。未写代码。
 - 2026-12-02（追加）：`warp_id` 改为**每个 warp 写死的固定编号**（不再由调度器下发、不走端口）。
+- 2026-12-07：§4 悬置清空——内存上移 GPU 全局级、warp 内仲裁均按已实现落码核对关闭。

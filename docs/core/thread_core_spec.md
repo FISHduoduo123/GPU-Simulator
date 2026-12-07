@@ -117,13 +117,13 @@
 | 0111 | BRAF（条件分支） | 同上 |
 | 1000 | BRAP / REA | 同上 |
 | 1001 | CALL / RET | 同上 |
-| 1010 | 访存 STR/LDR/PUSH/POP/ATADD/ATSWAP/ATCAS | 单周期模型已实现；协议/原子待展开 |
-| 1011 | SYNC | 仅译码、不阻塞（语义待展开） |
+| 1010 | 访存 STR/LDR/PUSH/POP/ATADD/ATSWAP/ATCAS | 单周期模型已实现；STR/LDR/PUSH/POP 已实现（base+off + 每核栈计数器）；原子本期不实现 |
+| 1011 | SYNC | **已实现**：PC 进位到 SYNC 下一条并冻结、置 `sync_req`、en 关闭；全 Work 槽位到齐同拍解冻（gpu.rs） |
 | 1100–1111 | HLT / HLTF / DONE / DONEF | 已实现 |
 
 > “已实现”指 `src/thread_core.rs` 有对应处理；流控最终由 BRU 决定跳转。
 
-### 3.4 访存接口（骨架）
+### 3.4 访存接口
 - **输出**：`mem_req_valid`（有请求）、`mem_req_cmd`（读/写/原子）、`mem_req_addr`、`mem_req_wdata`（及原子所需的第二数据）。
 - **输入**：`mem_rd_valid` / `mem_rd_data`（读返回）。
 - 覆盖 STR/LDR/PUSH/POP/ATADD/ATSWAP/ATCAS；详细端口与协议见 `docs/memory/memory_spec.md`。
@@ -135,7 +135,7 @@
 ### 3.5 计算标志端口（16bit）
 - `flags[9:0]` = 10bit 整数标志；`flags[15:10]` = 6bit 浮点标志。
 - 整数比较（ALU func=0001）写整数段；浮点比较（FPU func=0001）写浮点段。
-- 非比较指令：对应段保持/清无效（valid 语义待确认）。
+- 非比较指令：对应标志位保持；`flags_valid=0`（仅比较指令当拍为 1，见 §4）。
 
 ### 3.6 系统状态寄存器（2bit）
 - 内部状态寄存器 `status`：`00 正常` / `01 HLT` / `11 DONE`；`10` 保留、正常情况下不发生。
@@ -144,10 +144,10 @@
 - 顶层停机时额外走一拍“收尾拍”以显示已锁存的状态，该拍不再取指，避免执行 HLT/DONE 之后的下一条指令。
 - **warp 顶层（2026-12-07）**：warp 内停机核由 WCU 置 `core_off` 强制关核——该核后续指令按未使能处理（NOP），不再取数/执行，直至下个 block 派发并复位。见 `docs/warp/wcu_spec.md` §3.7。
 
-## 4. 待确认 / 悬置
-- 访存协议（地址/栈/读响应时序）与原子协议（见 `docs/memory/memory_spec.md`）。
-- SYNC 的阻塞/栅栏语义。
-- 标志端口 valid 位的精确语义。
+## 4. 已定 / 已实现
+- 访存协议：**已实现**——base+off，PUSH/POP 用每核 16bit 计数器（`memory_spec.md` 栈协议）；读响应当前周期返回（G8）；原子协议本期不实现（C2/G12）。
+- SYNC 的阻塞/栅栏语义：**已实现**——执行 SYNC 的 warp 进入 freeze（PC 进位到 SYNC 下一条并冻结）、置 `sync_req`、en 关闭；**所有 Work 槽位到齐后同一拍**解冻（`src/gpu.rs` 第 8 步），从 SYNC 下一条继续取指。
+- 标志端口 valid 位的精确语义：**已定**——`flags_valid=1` 仅当本拍执行了比较类指令（int 标志由 SUB/CMP、float 由 HSUB/HCMP 刷新），否则 0；且不参与 BRU 决策（BRAF 直接读标志寄存器电平），当前无其他消费者。
 - MOV type=0010（warp_id）来源：**每个 warp 写死的固定编号**（2D 编号，x 高8/y 低8，4 核共享；**2026-12-02 起由槽位本地常量提供、不走端口、不再由调度器下发**；替代此前「写死→调度器分配」）。
 - 对外接口形态、运行方式、验收标准（项目级，见 `docs/open_items.md` E1–E3）。
 
@@ -167,3 +167,4 @@
 - 2026-12-01：MOV type 0011–0110 的数据源口径更新为 **WCU 四个坐标输出端口**（`wcu_block_x/wcu_block_y/wcu_grid_x/wcu_grid_y`），见 `docs/warp/wcu_spec.md` §2.2 与 `docs/指令集表.md` MOV type 子表。
 - 2026-12-02：MOV type 0010 `warp_id` 改为**每个 warp 写死的固定编号**（槽位本地常量，不走端口）。
 - 2026-12-07：warp 内停机核由 WCU `core_off` 强制关核（按未使能处理），弥补「停机后核心仍跟着 fetch/执行」的行为；见 `docs/warp/wcu_spec.md` §3.7。
+- 2026-12-07：§4 悬置清空——访存/SYNC/标志 valid 均按已实现落码核对关闭（随后剩余「MOV 0010 / E1–E3」两项中，MOV 项已定、E1–E3 为项目级悬置）。

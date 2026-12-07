@@ -15,11 +15,11 @@
 ```bash
 cd assembler
 cargo build --release
-cargo run -- examples/asm.asm target/asm.hex          # 最简示例
-cargo run -- examples/macro_test.asm target/m.hex     # 宏系统示例
+cargo run -- examples/bresenham.asm target/bresenham.hex       # 画线示例（Bresenham）
+cargo run -- examples/display_test.asm target/display_test.hex # 四色条显示
 ```
 
-**快速编译**：`compile.bat` —— 把一个或多个 `.asm` 文件拖到图标上（或 `compile.bat <a.asm> [b.asm ...]`），每个输入自动在同目录生成同名 `.hex`；优先用已编译的 `target\release\assembler.exe`，没有则先 `cargo build --release`。
+**快速编译**：`examples\compile.bat` —— 把一个或多个 `.asm` 文件拖到图标上（或 `examples\compile.bat <a.asm> [b.asm ...]`），每个输入自动在同目录生成同名 `.hex`；脚本自动以项目根目录为工作目录，优先用已编译的 `target\release\assembler.exe`，没有则先 `cargo build --release`。
 
 - 错误与警告走 **stderr**（带 `文件:行号` 定位）；成功退出码 0。
 - 编译**成功**时向 **stdout** 打印四段报告（§6）。
@@ -31,8 +31,8 @@ cargo run -- examples/macro_test.asm target/m.hex     # 宏系统示例
 
 ```bash
 cd assembler
-python py/assembler.py examples/asm.asm target/asm.hex          # 最简
-python py/assembler.py examples/macro_test.asm target/m.hex     # 宏系统
+python py/assembler.py examples/bresenham.asm target/bresenham.hex       # 画线示例（Bresenham）
+python py/assembler.py examples/display_test.asm target/display_test.hex # 四色条显示
 ```
 
 - 输出 `.hex`、stdout 四段报告、stderr 告警/错误定位均与 Rust 版**逐字节一致**。
@@ -133,7 +133,7 @@ DONE
 - 键值 `key = value` 每行一条：`grid_x` / `grid_y` / `warp_thread_x` / `warp_thread_y` 为数值（可表达式），`next_kernel` 为**下一个 kernel 的名字**（编译器解析成入口地址）。`grid_x/grid_y` 或 `warp_thread_x/warp_thread_y` 缺省/为 0 时报错。
 - **每个 kernel（无论有无 `.CONFIG`）都固定带一个 6 半字的「启动列表区」**，紧贴该 kernel 指令之前（kernel 内部排列 = 启动列表区 → 局部静态区 → 指令区）。6 项：`code_start` / `next` / `grid_x` / `grid_y` / `block_x` / `block_y`。
 - 有 `.CONFIG`：grid/warp_thread 取配置值、`next` 取 `next_kernel` 解析出的地址；无 `.CONFIG`：grid/block 填 0。`next` 未填 / 无下一个 kernel 时记 **0**。
-- **`block_x = grid_x ÷ warp_thread_x`、`block_y = grid_y ÷ warp_thread_y`（逐轴整数除法，不乘 warp）**；不能整除时向 stderr 告警并按整数除法截断。
+- **`block_x = grid_x ÷ warp_thread_x − 1`、`block_y = grid_y ÷ warp_thread_y − 1`（逐轴整数除法，不乘 warp；0 基最大坐标，与 G2 一致，如 32÷8=3）**；不能整除时向 stderr 告警并按整数除法截断；grid 小于 warp_thread 时报错。
 
 ### 2.7 指令书写规则
 
@@ -236,11 +236,10 @@ ASCII 表格，列宽按终端显示宽度计算（CJK 计 2 列），边框严�
 assembler/
 ├── Cargo.toml / Cargo.lock
 ├── .gitignore
-├── compile.bat        # 拖拽一个或多个 .asm 到此脚本，逐个编译出同名 .hex（§1.1）
 ├── README.md
 ├── src/main.rs        # Rust 全部源码（单文件 + 内联测试）
 ├── py/assembler.py    # Python 版（纯标准库，与 Rust 版对拍一致）
-└── examples/          # asm.asm / macro_test.asm / gpu_core.inc
+└── examples/          # bresenham.asm（画线）/ display_test.asm（RGB 四色条）/ gpu_core.inc（.define 宏头）/ compile.bat（拖拽编译脚本，§1.1）
 ```
 
 ## 8. 版本历史

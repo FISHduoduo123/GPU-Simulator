@@ -64,12 +64,12 @@
 | BRU | BRA 普通/收敛；BRAF 三状态与压栈/使能；CALL 压 PC+2 且跳目标、RET 弹栈；BRAP 关核、REA 全使能；CALL/RET 不影响使能/收敛 |
 | 系统 | 取指/NOP；LDI 广播 4 核；STR→LDR；BRA 跳转；停机 |
 
-## 6. 仍阻塞「完整实现」的待确认项（汇总，勿猜）
+## 6. 待办（2026-12-07 复核后仅剩）
 
 > 跨文档完整待办总表见 **`docs/open_items.md`**（A 指令编码 / B 流控BRU / C 访存 / D warp系统级 / E 项目级）。
 
-- **H1 收尾**：GPU 顶层 idle/working 内部寄存器与 done 后回 idle 的细化（G1 已定，done 时序已实现）。
-- **H5/H6 残留小项**：读下一 kernel 配置的 6 寄存器/计数器复位节拍；相邻 block 切换拍在途读写是否丢弃（G8 残留）。
+- ~~H1 收尾~~ ✅ 2026-12-07 已定（派生自 G1/G3）：无独立 idle 态；start 上升沿进入工作、done 置位→停止步进；下一 start 上升沿清 done 重启；多 kernel 链在调度器内推进。
+- ~~H5/H6 残留小项~~ ✅ 2026-12-07 已闭合：H5=`start(next)` 同拍复位 `cnt_x/cnt_y` + `cfg_loaded=false`，下一周期 load_cfg；链尾 cfg1==0→done（scheduler_spec §3.2）；H6=读/写/取指组合同拍完成（G8），block 切换不存在跨拍在途读写。
 - **F4**：Mermaid 图未跟进调度器/WCU/全局内存控制器/warp 内存接口。
 - **项目级**：对外接口形态、运行方式、验收标准（open_items E1–E3，仍悬置，需用户拍板）。
 - **E4 汇编编译器**：`assembler/` 由独立会话维护，与本仓库联动验证（如 macro_out 镜像跑整机）。

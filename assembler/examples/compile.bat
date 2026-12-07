@@ -8,7 +8,7 @@ if "%~1"=="" (
   pause
   exit /b 1
 )
-cd /d "%~dp0"
+cd /d "%~dp0.."
 set "BIN=target\release\assembler.exe"
 set "RUSTUP_TOOLCHAIN=stable-x86_64-pc-windows-gnu"
 set "CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=gcc"

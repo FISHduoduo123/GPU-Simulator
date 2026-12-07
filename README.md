@@ -68,8 +68,8 @@ gpu --help                       # 帮助
 | done | 整机完成（所有 kernel 派完且所有 warp 停机 且下一个 kernel 基址为 0） |
 | cfg.code | 当前 kernel 代码起始地址（配置项 cfg0） |
 | cfg.next | 下一个 kernel 列表基址（cfg1；`0x0000` = 结束） |
-| block | 当前 kernel 的 block 维度 `block_x×block_y`（cfg2×cfg3） |
-| grid | 网格维度 `grid_x×grid_y`（cfg4×cfg5） |
+| block | 当前 kernel 的 block 维度，`block_x×block_y` 为 **0 基最大坐标**（cfg4/cfg5；维数 = block+1，如 2×3 表示 2×3 个 block） |
+| grid | 网格维度 `grid_x×grid_y`（cfg2×cfg3） |
 | 光标 | 下一个待派 block 坐标 `(nxt_x,nxt_y)`，0 基 |
 | 载入 | 当前 kernel 配置是否已载入（cfg_loaded） |
 | 派完 | 当前 kernel 的 block 是否全部派完（all_dispatched） |
