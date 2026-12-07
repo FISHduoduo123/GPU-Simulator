@@ -142,6 +142,7 @@
 - **时序**：执行 `HLT`/`DONE`（或 `HLTF`/`DONEF` 且条件满足）当拍只写入待提交值，**下个上升沿**才与其它寄存器一起提交；本拍输出的 `status` 仍是旧值，下一拍才见新值（无旁路）。
 - `halted = status[0]`、`done = status[1]`；对外同时给出 2bit 状态端口与派生的 halted/done 布尔。
 - 顶层停机时额外走一拍“收尾拍”以显示已锁存的状态，该拍不再取指，避免执行 HLT/DONE 之后的下一条指令。
+- **warp 顶层（2026-12-07）**：warp 内停机核由 WCU 置 `core_off` 强制关核——该核后续指令按未使能处理（NOP），不再取数/执行，直至下个 block 派发并复位。见 `docs/warp/wcu_spec.md` §3.7。
 
 ## 4. 待确认 / 悬置
 - 访存协议（地址/栈/读响应时序）与原子协议（见 `docs/memory/memory_spec.md`）。
@@ -165,3 +166,4 @@
 - 2026-12-01：**与 `docs/core/core_components.md` 合并**——内部组成总图（§1.1）与组件清单（§1.2）并入本文档；`core_components.md` 删除；关联引用更新为本文档。
 - 2026-12-01：MOV type 0011–0110 的数据源口径更新为 **WCU 四个坐标输出端口**（`wcu_block_x/wcu_block_y/wcu_grid_x/wcu_grid_y`），见 `docs/warp/wcu_spec.md` §2.2 与 `docs/指令集表.md` MOV type 子表。
 - 2026-12-02：MOV type 0010 `warp_id` 改为**每个 warp 写死的固定编号**（槽位本地常量，不走端口）。
+- 2026-12-07：warp 内停机核由 WCU `core_off` 强制关核（按未使能处理），弥补「停机后核心仍跟着 fetch/执行」的行为；见 `docs/warp/wcu_spec.md` §3.7。

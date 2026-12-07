@@ -39,6 +39,8 @@ pub struct Wcu {
     pub mem_en: bool,
     /// 上周期 task 电平（用于上升沿检测）。
     task_d: bool,
+    /// 强制关核锁存：bit i = 1 表示核 i 已停机（status≠00），置 1 后保持到下一个 block（task 上升沿 / init）清零。
+    pub off_mask: u8,
 }
 
 impl Wcu {
@@ -52,6 +54,7 @@ impl Wcu {
             task_addr: 0,
             mem_en: false,
             task_d: false,
+            off_mask: 0,
         }
     }
     pub fn reset(&mut self) {
@@ -63,6 +66,7 @@ impl Wcu {
     /// - `coords`：派发随附的 `(block_x_id, block_y_id, grid_x, grid_y)`（供 MOV type 0011–0110）。
     /// - `task_addr`：派发随附的代码起始地址。
     /// - `all_cores_finished`：4 核是否都已进入结束状态（`status≠00`）。
+    /// - `core_halt`：每核停机位（bit i = 1 表示核 i `status≠00`），用于锁存 `core_off`。
     ///
     /// 返回本周期的 `init` 脉冲（task 上升沿置 1 一拍，用于复位核心与 BRU、跳 PC）。
     pub fn step(
@@ -71,9 +75,16 @@ impl Wcu {
         coords: Option<(u16, u16, u16, u16)>,
         task_addr: u16,
         all_cores_finished: bool,
+        core_halt: u8,
     ) -> bool {
         let rising = task && !self.task_d;
         self.task_d = task;
+        if rising {
+            // 新 block：清空强制关核锁存（核心将被复位）
+            self.off_mask = 0;
+        } else {
+            self.off_mask |= core_halt & 0x0F;
+        }
         let mut init_pulse = false;
         if rising {
             self.state = WcuState::Work;
@@ -397,17 +408,33 @@ impl Gpu {
         // 3) WCU 推进 + init 脉冲（task 上升沿）
         let mut init_pulse = [false; NWARP];
         for k in 0..NWARP {
-            let all_finished = self.warps[k]
-                .cores
-                .iter()
-                .all(|c| c.status != STATUS_NORMAL);
+            let mut core_halt = 0u8;
+            let all_finished = {
+                let mut all = true;
+                for (ci, c) in self.warps[k].cores.iter().enumerate() {
+                    if c.status != STATUS_NORMAL {
+                        core_halt |= 1 << ci;
+                    } else {
+                        all = false;
+                    }
+                }
+                all
+            };
             let d = disp[k];
             init_pulse[k] = self.warps[k].wcu.step(
                 d.is_some(),
                 d.map(|x| (x.block_x_id, x.block_y_id, x.grid_x, x.grid_y)),
                 d.map(|x| x.addr).unwrap_or(0),
                 all_finished,
+                core_halt,
             );
+            // 强制关核：被锁存的核立即按未使能处理（可见于 GpuOut / 后续阶段）
+            let off = self.warps[k].wcu.off_mask;
+            for c in 0..NCORE {
+                if (off >> c) & 1 == 1 {
+                    self.warps[k].en[c] = false;
+                }
+            }
             self.warps[k].set_coords(
                 self.warps[k].wcu.block_x,
                 self.warps[k].wcu.block_y,
@@ -457,8 +484,10 @@ impl Gpu {
         for k in 0..NWARP {
             instrs[k] = if active_flags[k] { rd_f[k] >> 8 } else { 0 };
             if active_flags[k] {
+                let off = self.warps[k].wcu.off_mask;
                 for c in 0..NCORE {
-                    outs[k][c] = self.warps[k].cores[c].cycle(self.warps[k].en[c], instrs[k]);
+                    let en = self.warps[k].en[c] && (off >> c) & 1 == 0;
+                    outs[k][c] = self.warps[k].cores[c].cycle(en, instrs[k]);
                 }
             }
         }
@@ -518,12 +547,20 @@ impl Gpu {
                 w.sync_req = true;
                 w.en = [false; NCORE];
             } else if active {
+                let off = w.wcu.off_mask;
                 let mut inv = [BruCoreIn::default(); NCORE];
                 for c in 0..NCORE {
-                    inv[c] = BruCoreIn::from_out(&outs[k][c], w.cores[c].mask_port(), w.en[c]);
+                    let en = w.en[c] && (off >> c) & 1 == 0;
+                    inv[c] = BruCoreIn::from_out(&outs[k][c], w.cores[c].mask_port(), en);
                 }
                 let bo = w.bru.step(&inv, w.pc);
-                w.en = bo.en;
+                let mut new_en = bo.en;
+                for c in 0..NCORE {
+                    if (off >> c) & 1 == 1 {
+                        new_en[c] = false;
+                    }
+                }
+                w.en = new_en;
                 if bo.jump_req {
                     w.pc = bo.jump_addr;
                 } else {
@@ -580,6 +617,60 @@ impl Gpu {
             done: self.done,
             warps,
             sched: sd,
+        }
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mem_with_hlt(op: u32) -> Memory {
+        // 统一内存：启动列表 @0x0000（halfword 地址），代码 @0x0010：一条 HLT/DONE
+        // 启动列表布局（与汇编器 .CONFIG 产物一致）：h0=code, h1=next, h2=grid_x, h3=grid_y, h4=block_x, h5=block_y
+        // 注意：模拟器 dispatch 当前用 cfg[2]/cfg[3]（=h2/h3 = grid_x/grid_y）作派发边界，
+        //       用 cfg[4]/cfg[5]（=block_x/block_y）透传给 warp 作为 grid 坐标。
+        //       此处两份值都填 1（2×2 语义：4 个 block → 4 个 warp 各领一个），与 1×1 语义同时成立。
+        let mut mem = Memory::new(64);
+        mem.write(0x0000, 0x0010); // h0 = code_start = 0x0010
+        mem.write(0x0001, 0x0000); // h1 = next = 0
+        mem.write(0x0002, 0x0001); // h2 = grid_x（dispatch x 边界 = 1 → 2 列）
+        mem.write(0x0003, 0x0001); // h3 = grid_y（dispatch y 边界 = 1 → 2 行）
+        mem.write(0x0004, 0x0001); // h4 = block_x
+        mem.write(0x0005, 0x0001); // h5 = block_y
+        mem.write(0x0010, (op >> 8) as u16);
+        mem.write(0x0011, ((op & 0xFF) as u16) << 8);
+        mem
+    }
+
+    fn run_until_done(gpu: &mut Gpu, limit: usize) -> Option<usize> {
+        for t in 0..limit {
+            let out = gpu.step(t == 0);
+            if out.done {
+                return Some(t);
+            }
+        }
+        None
+    }
+
+    #[test]
+    fn hlt_powers_off_cores_and_completes() {
+        let mut gpu = Gpu::with_memory(mem_with_hlt(0x00C0_0000), 0); // HLT
+        let done_at = run_until_done(&mut gpu, 500);
+        assert!(done_at.is_some(), "GPU 未在 500 周期内完成");
+        for w in &gpu.warps {
+            assert_eq!(w.en, [false; NCORE], "停机后核应被强制关核");
+            assert_eq!(w.wcu.state, WcuState::Standby);
+            assert!(w.cores.iter().all(|c| c.status != STATUS_NORMAL));
+        }
+    }
+
+    #[test]
+    fn done_opcode_also_completes() {
+        let mut gpu = Gpu::with_memory(mem_with_hlt(0x00E0_0000), 0); // DONE
+        let done_at = run_until_done(&mut gpu, 500);
+        assert!(done_at.is_some(), "GPU 未在 500 周期内完成");
+        for w in &gpu.warps {
+            assert_eq!(w.en, [false; NCORE]);
         }
     }
 }

@@ -37,7 +37,7 @@
 |---|---|---|---|
 | D1 | **warp 级内存控制接口** | **同拍同地址 STR 仲裁已实现 2026-12-01**（`src/system.rs handle_mem`）；同址读写读旧值、读返回按端口地址路由/同址广播已定（G10）；与全局内存控制器的完整端口/每拍请求数/原子同拍仲裁（→G12/H3）**待细说** | `docs/warp/warp_mem_if_spec.md`；`docs/memory/global_mem_controller_spec.md` |
 | D2 | 内存上移 GPU 全局级（分支 design/memory-decouple） | 方向已确认；`src/gpu.rs` 由 GPU 顶层全局持 Memory、各 warp 经全局仲裁访问；**2026-12-04 进一步多端口化：内存模块暴露 16rw+7read 端口（`read_ports`/`write_ports`），GPU 逐周期按端口驱动** | `docs/memory/global_mem_controller_spec.md`；`src/gpu.rs`；`src/memory.rs` |
-| D3 | 停机（HLT/DONE）后 PC 行为 | ✅ 已定并实现：收尾拍 PC 保持、不再取指 | `src/system.rs` flush |
+| D3 | 停机（HLT/DONE）后 PC 行为；warp 内停机核仍执行后续指令（无闸门） | ✅ 已定并实现：单核路径 `src/system.rs` flush 收尾拍不再取指；warp 路径 2026-12-07 起由 WCU `core_off` 强制关核（按未使能处理） | `src/system.rs`、`src/gpu.rs` + `docs/warp/wcu_spec.md` §3.7 |
 | D4 | SYNC 语义 | ✅ **已定并实现（2026-12-03）**：warp 内执行到 SYNC → 前进 PC、锁 PC、关所有核使能、发 `sync_req`；所有工作 warp 都到 → `sync_release` 解锁所有 warp 的 PC 与使能。见 `docs/warp/sync_spec.md`；`src/gpu.rs` 栅栏 |
 | D5 | WCU 任务地址来源 / 坐标端口用途 | ✅ **已实现 2026-12-03（`src/gpu.rs` Wcu）**：`task` 上升沿→Work+`mem_en`+锁存 4 坐标寄存器（`set_coords` 写 4 核 ctx，作 MOV type 0011–0110 数据源）、`task_addr` 经 `w.pc=task_addr` 给 PC、`init` 1 拍脉冲触发 `bru.reset()+core.reset()` | `docs/warp/wcu_spec.md` §2/§3；`src/gpu.rs` |
 | D6 | **全局调度器**：block 列表格式、输出端口、槽位释放 | ✅ **已实现 2026-12-03（`src/gpu.rs` Scheduler）**：`load_cfg`（3 读口→6 寄存器）、`dispatch/commit_dispatch`（按行 0 基坐标派发、光标推进）、槽位释放=WCU Standby；链式 `sched.start(next)` 复位配置与光标 | `docs/scheduler_spec.md`；`src/gpu.rs` |
