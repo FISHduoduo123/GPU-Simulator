@@ -391,10 +391,10 @@ fn print_help() {
     println!(
         "GPU 模拟器命令行\n\n\
          用法：\n  gpu run <程序文件> [最大周期] [--cfg-base HEX]\n  gpu step <程序文件> [周期数] [--cfg-base HEX]\n\n\
-         非交互环境（stdin 非 TTY / 管道 / 重定向）下不再阻塞：读一行有则用之，否则默认 0；\n\
+         非交互环境（stdin 非 TTY / 管道 / 重定向）下不再阻塞：读一行有则用之，否则默认 1；\n\
          也可用 --cfg-base <HEX>（或 --cfg-base=<HEX>）直接指定，完全跳过询问。\n\
          run/step 都是整机运行（调度器 + 4 warp + 全局内存 + SYNC）。启动时先载入程序镜像，\n\
-         再询问 kernel 表基址（16 进制，空=0，范围 0..65535），回车即产生一次 start 上升沿。\n\
+         再询问 kernel 表基址（16 进制，空=1（地址 0 保留给控制端口），范围 0..65535），回车即产生一次 start 上升沿。\n\
          step 模式下每走一周期会提示：s/空行=下一周期，m=以 .hex 镜像格式打印当前内存，q/EOF=退出；\n\
          停机（HLT/DONE）后自动结束。[周期数] 为单步上限（缺省不限）；run 的[最大周期]缺省 1000000。\n\n\
          程序文件：\n\
@@ -555,10 +555,11 @@ fn parse_hex_image(src: &str) -> Result<Vec<(u16, u16)>, String> {
     }
 }
 
-/// 解析地址输入：空=0；一律按 16 进制（`0x…` 前缀可有可无）；超 0..65535 拒绝。
+/// 解析地址输入：一律按 16 进制（`0x…` 前缀可有可无）；超 0..65535 拒绝。
+/// 调用方需自行处理空输入（kernel 表基址的空输入 = 默认 1，地址 0 保留给控制端口）。
 fn parse_addr(t: &str, what: &str) -> Result<u16, String> {
     if t.is_empty() {
-        return Ok(0);
+        return Err(format!("空的 {what}（需为 16 进制）"));
     }
     let h = t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")).unwrap_or(t);
     let v = u32::from_str_radix(h, 16).map_err(|_| format!("无效的 {what}（需为 16 进制）：{t}"))?;
@@ -568,17 +569,22 @@ fn parse_addr(t: &str, what: &str) -> Result<u16, String> {
     Ok(v as u16)
 }
 
-/// 读取 kernel 表基址（16 进制、空=0、范围 0..65535）。
-/// TTY：交互式询问；非 TTY（管道/重定向/无控制台）：读一行有则用之，否则默认 0，绝不阻塞。
+/// 读取 kernel 表基址（16 进制、空=默认 1、范围 0..65535）。
+/// 默认 1：地址 0 保留给控制端口（屏幕等设备控制映射），汇编器从地址 1 起排布。
+/// TTY：交互式询问；非 TTY（管道/重定向/无控制台）：读一行有则用之，否则默认 1，绝不阻塞。
+/// 显式输入 0 仍被接受（兼容旧镜像）。
 fn prompt_kernel_base() -> Result<u16, String> {
     if io::stdin().is_terminal() {
-        print!("Enter kernel 表基址 (16 进制, default 0): ");
+        print!("Enter kernel 表基址 (16 进制, default 1): ");
         io::stdout().flush().map_err(|e| e.to_string())?;
     }
     let mut line = String::new();
     match io::stdin().read_line(&mut line) {
-        Ok(_) => parse_addr(line.trim(), "kernel 表基址"),
-        Err(_) => Ok(0), // 非交互环境读 stdin 失败：按默认 0 继续，不卡死
+        Ok(_) => {
+            let t = line.trim();
+            if t.is_empty() { Ok(1) } else { parse_addr(t, "kernel 表基址") }
+        }
+        Err(_) => Ok(1), // 非交互环境读 stdin 失败：按默认 1 继续，不卡死
     }
 }
 
