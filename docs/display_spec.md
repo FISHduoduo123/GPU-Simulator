@@ -3,7 +3,7 @@
 - 模块：显示屏外设（memory-mapped display，256×128，RGB565）
 - 状态：已实现（代码落地）；设计决策已逐项经用户确认（2026-12-06）
 - 依据：用户逐项确认（位域取向、映射方式、像素格式、刷新时机、窗口行为、规格位置）；GUI 选型在 minifb 不可用后改为纯 Win32 FFI（用户 2026-12-06 批准，见 §5/§8）
-- 关联：`docs/memory/memory_spec.md`、`docs/gpu_spec.md`、`src/memory.rs`、`src/gpu.rs`、`src/main.rs`
+- 关联：`docs/memory/memory_spec.md`、`docs/gpu/gpu_spec.md`、`src/memory.rs`、`src/gpu.rs`、`src/main.rs`
 
 ## 1. 概述
 - 在现有 **64K 半字统一内存** 之上，把 `0x8000–0xFFFF` 开辟为**显存区**：写该区间的操作照常写入内存（LDR 可读回），同时被显示外设**监听到**并同步更新画面。

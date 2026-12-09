@@ -40,7 +40,7 @@
 | D3 | 停机（HLT/DONE）后 PC 行为；warp 内停机核仍执行后续指令（无闸门） | ✅ 已定并实现：单核路径 `src/system.rs` flush 收尾拍不再取指；warp 路径 2026-12-07 起由 WCU `core_off` 强制关核（按未使能处理） | `src/system.rs`、`src/gpu.rs` + `docs/warp/wcu_spec.md` §3.7 |
 | D4 | SYNC 语义 | ✅ **已定并实现（2026-12-03）**：warp 内执行到 SYNC → 前进 PC、锁 PC、关所有核使能、发 `sync_req`；所有工作 warp 都到 → `sync_release` 解锁所有 warp 的 PC 与使能。见 `docs/warp/sync_spec.md`；`src/gpu.rs` 栅栏 |
 | D5 | WCU 任务地址来源 / 坐标端口用途 | ✅ **已实现 2026-12-03（`src/gpu.rs` Wcu）**：`task` 上升沿→Work+`mem_en`+锁存 4 坐标寄存器（`set_coords` 写 4 核 ctx，作 MOV type 0011–0110 数据源）、`task_addr` 经 `w.pc=task_addr` 给 PC、`init` 1 拍脉冲触发 `bru.reset()+core.reset()` | `docs/warp/wcu_spec.md` §2/§3；`src/gpu.rs` |
-| D6 | **全局调度器**：block 列表格式、输出端口、槽位释放 | ✅ **已实现 2026-12-03（`src/gpu.rs` Scheduler）**：`load_cfg`（3 读口→6 寄存器）、`dispatch/commit_dispatch`（按行 0 基坐标派发、光标推进）、槽位释放=WCU Standby；链式 `sched.start(next)` 复位配置与光标 | `docs/scheduler_spec.md`；`src/gpu.rs` |
+| D6 | **全局调度器**：block 列表格式、输出端口、槽位释放 | ✅ **已实现 2026-12-03（`src/gpu.rs` Scheduler）**：`load_cfg`（3 读口→6 寄存器）、`dispatch/commit_dispatch`（按行 0 基坐标派发、光标推进）、槽位释放=WCU Standby；链式 `sched.start(next)` 复位配置与光标 | `docs/gpu/scheduler_spec.md`；`src/gpu.rs` |
 | D7 | warp 外部输入端口 `block_x/block_y/grid_x/grid_y`(16bit) + MOV type 0011–0110 改接 | ✅ 已落码 2026-11-28（`GpuSystem::set_warp_inputs`） | `docs/warp/warp_spec.md` §2 |
 | D8 | MOV type 0010（warp_id）来源 | ✅ 已落码：warp 级端口 `warp_id`(16) 2D 编号默认 0 | `docs/warp/warp_spec.md` §2 |
 
@@ -60,7 +60,7 @@
 | F1 | coding_roadmap 状态过时 | ✅ 已修 2026-11-30：§1 内存行/取指行更新，模块表补 WCU / scheduler / 全局内存 / warp 内存接口 |
 | F2 | 指令集表取指注记过时 | ✅ 已修 2026-11-30：改为统一 `Memory` 装载/取指描述 |
 | F3 | 源码注释过时 | ✅ 已修 2026-12-01（`src/thread_core.rs` 该处注释已更新） |
-| F4 | Mermaid 图未跟进 | `docs/diagrams/*.mmd` 未反映 scheduler / WCU / 全局内存控制器 / warp 内存接口 |
+| F4 | ~~Mermaid 图未跟进~~ | ✅ **已关闭 2026-12-09**：用户裁定不要 Mermaid 图；已删除 `docs/diagrams/*.mmd`（architecture_modules / architecture_bru_flow / architecture_gpu）；README / gpu_workflow / PROJECT_STATUS / coding_roadmap 引用已同步；交互式 `architecture_gpu.html` / `architecture_gpu.png` 保留 |
 | F5 | 指令集唯一事实来源 | ✅ **已确认有意移除 2026-12-02**：`refs/GPU指令集.xlsx` 随提交 `f2a150a` 移除，不再保留；指令集权威=**`docs/指令集表.md`**（24bit 逐条确认版）；`tools/dump_xlsx.py` 因源 `.xlsx` 缺失已失效，2026-12-06 已删除（工作区未提交） | `refs/`（缺失则删）、`tools/dump_xlsx.py` |
 
 ---
@@ -89,14 +89,14 @@
 
 | # | 模块 / 文档 | 缺什么 |
 |---|---|---|
-| H1 | GPU 顶层状态机（`docs/gpu_spec.md`） | ✅ **已定（2026-12-07，派生自 G1/G3）**：GPU 顶层无独立 idle 态；start 上升沿进入工作、done 置位→停止步进；下一 start 上升沿清 done 重启；多 kernel 链在调度器内推进（`start(next)`），GPU 顶层只交付 start→done |
+| H1 | GPU 顶层状态机（`docs/gpu/gpu_spec.md`） | ✅ **已定（2026-12-07，派生自 G1/G3）**：GPU 顶层无独立 idle 态；start 上升沿进入工作、done 置位→停止步进；下一 start 上升沿清 done 重启；多 kernel 链在调度器内推进（`start(next)`），GPU 顶层只交付 start→done |
 | H2 | 核心 / BRU 任务复位 | ✅ **已定 2026-12-03（并入 G9）**：WCU 增 `core_init`（随 `br_init`）清 regfile/mask/status/stack_ctr，BRU 清收敛+调用栈；落 thread_core_spec §2.1 / bru_spec §2.1 |
 | H3 | 全局内存控制器完整端口表 | **已确认定稿**（2026-12-03）：16rw+7read 多端口蓝图落 `memory_spec.md` §2.5；剩仅：**物理多端口改造**（`src/memory.rs` 扩 16rw/7read）→ 归入 D2/H4，可选后续 | `docs/memory/memory_spec.md` §2.5 |
 | H4 | 内存芯片实际接口 | ✅ **已实现 2026-12-04**：`src/memory.rs` 增 `RwPort`/`RdPort` + `read_ports`/`write_ports`（16rw+7read，同址写按端口号低者优先、读同址广播），`src/gpu.rs` 逐周期按端口驱动（取指 rd_0..3、数据 port_n=warp×4+core、调度器 rd_4..6） | `docs/memory/memory_spec.md` §2.5 |
 | H5 | 调度器发射细节（scheduler_spec §2.2/§3.3） | ✅ **已实现**：`start(next)` 同拍复位 `cnt_x/cnt_y` + `cfg_loaded=false`，下一周期 `load_cfg` 读下一 kernel 启动列表；链尾 `cfg1==0`→ `done`（`src/gpu.rs` end-of-dispatch；scheduler_spec §3.2） |
 | H6 | 取指时序（warp_mem_if / memory_spec） | ✅ **已定（2026-12-07，派生自 G8/G9）**：读/写/取指均当前时钟周期组合完成，无跨拍在途；block 切换不存在「在途读写被丢弃」问题（切换发生在拍间） |
 | H7 | SYNC / 原子（收口） | **SYNC 已定（2026-12-03，见 `docs/warp/sync_spec.md`）**：逻辑行为=warp 锁 PC/关使能/发 sync_req，全 warp 到齐则释放；**原子（G12/C2）本期不实现**；C1 读响应已定 |
-| H8 | F4 Mermaid 同步；F5 指令集来源 | 图未跟进（F4）；F5 已确认有意移除（`.xlsx` 不再保留，指令集以 `docs/指令集表.md` 为准） |
+| H8 | F5 指令集来源（F4 已于 2026-12-09 关闭：Mermaid 图已删除） | F5 已确认有意移除（`.xlsx` 不再保留，指令集以 `docs/指令集表.md` 为准） |
 
 ## 建议确认顺序（仅建议，由用户定）
 
@@ -106,7 +106,7 @@
 
 **待用户细说（决定后再写）：**
 1. **H3 每端口信号组成 —— 已确认定稿（memory_spec §2.5）**；D2/H4 物理多端口 —— **已实现 2026-12-04（16rw+7read 端口化）**
-2. F4 Mermaid ・ F5 `dump_xlsx.py` 清理
+2. ~~F4 Mermaid~~ **已关闭 2026-12-09**（用户裁定 Mermaid 图删除，见 F4）；F5 `dump_xlsx.py` 已于 2026-12-06 删除（见变更记录）
 3. E1–E3 项目级接口 / 运行方式 / 验收标准
 
 **已定（2026-12-03）：** SYNC（`docs/warp/sync_spec.md`，逻辑行为待模拟）。
@@ -145,3 +145,5 @@
 - 2026-12-07：**block 字段 0 基化**——汇编器 `block_x/block_y` 改为 `grid/warp_thread − 1`（G2 0 基最大坐标），旧 `.hex` off-by-one 需重新汇编；派发边界沿用 `cfg4/cfg5`（`gpu.rs` 已修正字段顺序）。
 - 2026-12-03（收口）：**GPU 顶层设备落码** `src/gpu.rs`（`Wcu`/`Scheduler`/`Warp`/`Gpu`）—— D1 warp 内存仲裁、D3 停机、D4 SYNC、D5 WCU 坐标/init、D6 调度器链条、G1 start/done、G9+H2 任务复位全部实现；CLI 新增 `gpu gpu` 子命令逐周期打印调度器/WCU/BRU/每核内部状态；D2/H4 物理多端口内存为可选后续。
 - 2026-12-07：悬置大清扫——D1/D2/H1/H5/H6 按已定/已实现核对关闭（随 spec 各章节清理同步）；模块级悬置除 BRU 溢出信号、原子仲裁外均已清空；项目级 E1–E3、F4（Mermaid）仍开放。
+- 2026-12-09：**F4 关闭**——用户裁定 Mermaid 架构图不再保留；删除 `docs/diagrams/architecture_modules.mmd`、`architecture_bru_flow.mmd`、`architecture_gpu.mmd`；README、`gpu_workflow.md`、`PROJECT_STATUS.md`、`coding_roadmap.md`、`src/system.rs` 注释中的引用同步清理；交互式 `architecture_gpu.html` / 静态 `architecture_gpu.png` 保留。至此仅剩 E1–E3 项目级悬置。
+- 2026-12-09：**docs 整理**——gpu_spec/gpu_workflow/scheduler_spec 迁入 `docs/gpu/`，全仓引用同步；删除 `docs/superpowers/`（display 渐变已完成任务的 plan/spec 归档）；README 目录树同步。

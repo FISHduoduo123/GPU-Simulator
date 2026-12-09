@@ -32,15 +32,12 @@
 | `docs/warp/sync_spec.md` | **SYNC**（warp 间同步栅栏：warp 锁 PC+关使能+发 sync_req，全 warp 到齐后释放；逻辑行为描述，未落电路） |
 | `docs/warp/warp_mem_if_spec.md` | **warp 级内存控制接口**（汇聚 4 核访存/栈/取指请求，warp 内仲裁后连全局内存控制器；同地址 STR 优先级 0>1>2>3 已定） |
 | `docs/warp/wcu_spec.md` | **Warp 控制单元 WCU**（工作/待机状态机；`core_status`×4 + `task` 入；`state`/`wcu_jump_addr`/`wcu_jump_req`/`pc_mux_sel` 出；停后待机、收任务再工作） |
-| `docs/gpu_spec.md` | **GPU 顶层**（端口 `start`/`done`/`cfg_addr`；内部=调度器 + 4 warp 槽位 + 全局内存控制器） |
-| `docs/scheduler_spec.md` | **GPU 全局调度器**（block→4 个 warp 槽位，FIFO；**2026-12-02 输出已定**=4 个任务包端口固定对应 4 槽位，每端口 task/task_addr/grid/block 坐标，不含 warp_id；派发看槽位 WCU `state=待机`；**新增 3×32bit 读数据口 + 3×16bit 读地址口 + 16bit `cfg_base_addr`**；读配置项：`addr/addr+2/addr+4`→3 读口，32bit 按高16/低16 拆入 6 个寄存器（代码起始/下个 kernel 列表/grid_xy/block_xy）；block 配置列表格式已定（汇编器产出，cfg 顺序 2026-12-07 裁定以汇编器发射顺序为准）） |
+| `docs/gpu/gpu_spec.md` | **GPU 顶层**（端口 `start`/`done`/`cfg_addr`；内部=调度器 + 4 warp 槽位 + 全局内存控制器） |
+| `docs/gpu/scheduler_spec.md` | **GPU 全局调度器**（block→4 个 warp 槽位，FIFO；**2026-12-02 输出已定**=4 个任务包端口固定对应 4 槽位，每端口 task/task_addr/grid/block 坐标，不含 warp_id；派发看槽位 WCU `state=待机`；**新增 3×32bit 读数据口 + 3×16bit 读地址口 + 16bit `cfg_base_addr`**；读配置项：`addr/addr+2/addr+4`→3 读口，32bit 按高16/低16 拆入 6 个寄存器（代码起始/下个 kernel 列表/grid_xy/block_xy）；block 配置列表格式已定（汇编器产出，cfg 顺序 2026-12-07 裁定以汇编器发射顺序为准）） |
 | `docs/coding_roadmap.md` | 编码就绪清单（模块↔源码↔规格、顺序、测试点、待确认项汇总） |
 | `docs/open_items.md` | **架构待办总表**（跨文档未完成项 A–E 分类汇总） |
 | `docs/指令集表.md` | **指令集表**（24bit 编码权威字段表：位布局 op=I[23:20] + f1..f5、各指令字段语义、取指/PC 对齐；已由用户逐条确认） |
-| `docs/diagrams/architecture_modules.mmd` | Mermaid 视图：模块连接架构 |
-| `docs/diagrams/architecture_bru_flow.mmd` | Mermaid 视图：BRU 逻辑流程 |
-| `docs/gpu_workflow.md` | **GPU 工作流（完整优化版）**：`start`→派发→执行→同步→完成 整条设备级流水 + G 系规则速查 |
-| `docs/diagrams/architecture_gpu.mmd` | Mermaid 视图（**单文件，已配色**）：GPU 顶层架构 **+ 周期级执行流**（①模块架构 ②每周期状态机） |
+| `docs/gpu/gpu_workflow.md` | **GPU 工作流（完整优化版）**：`start`→派发→执行→同步→完成 整条设备级流水 + G 系规则速查 |
 | `docs/diagrams/architecture_gpu.html` | **交互式架构图（自包含 HTML，Archify 风格）**：浏览器直接打开，缩放/平移/点击详情/执行流演示 |
 | `docs/diagrams/architecture_gpu.png` | 架构图静态预览（无头 Edge 渲染，README 内嵌显示） |
 > 每份文档自带「变更记录」，修订沿革以该文档为准。
@@ -85,7 +82,7 @@
 - 2026-11-27：`step` 单步新增 **`m` 指令**——以 `.hex` 镜像格式（`ADDR: w0 w1 …`，每行 8 半字）打印当前内存，不推进周期。`src/memory.rs` 新增 `Memory::dump_hex()`，`src/main.rs` `wait_next_step(&mem)` 支持 s/m/q。`cargo build` 通过并实测（STR 写入后 m 可见）。
 - 2026-11-27：精简 README（113→69 行）：合并「介绍/快速上手/命令行」冗余描述，保留命令、CLI 行为、目录、组件状态、文档导航、项目约定、悬置项。
 - 2026-11-27：新增 `docs/warp/wcu_spec.md`（Warp 控制单元）—— 输入 4×2bit 核心 status、纯组合、聚合=「全部核心进入结束状态（status≠00）」已确认；输出端口待细说。未写代码。
-- 2026-11-27：新增 `docs/scheduler_spec.md`（GPU 全局调度器）—— block→4 个 warp 槽位、FIFO、输入=内存 block 列表+命令行 grid 参数、1 block=1 warp=4 核固定、上层关系，均已确认；block 列表格式/输出端口/槽位释放待细说。未写代码。
+- 2026-11-27：新增 `docs/gpu/scheduler_spec.md`（GPU 全局调度器）—— block→4 个 warp 槽位、FIFO、输入=内存 block 列表+命令行 grid 参数、1 block=1 warp=4 核固定、上层关系，均已确认；block 列表格式/输出端口/槽位释放待细说。未写代码。
 - 2026-11-27：warp 新增 4 个外部输入端口 `block_x/block_y/grid_x/grid_y`（**16bit**，4 核共享；原误称 32bit 已更正），MOV type 0011–0110 改从该端口取值（`docs/warp/warp_spec.md` §2、`docs/core/thread_core_spec.md`）；warp_id(type 0010) 暂写死待定。未写代码。
 - 2026-11-27：新增 `docs/warp/wcu_spec.md`（Warp 控制单元）—— 输入 4×2bit 核心 status、纯组合、聚合=「全部核心进入结束状态（status≠00）」已确认；输出端口待用户细说。未写代码。
 - 2026-11-27：`step` 改为**交互式单步**——每周期提示，输入 `s`（或空行）走下一周期，`q`/EOF 退出，停机自动结束；可选 `[周期数]` 为单步上限。`src/main.rs` `drive`/`wait_next_step`，`cargo build` 通过并实测。
@@ -106,13 +103,13 @@
 - 2026-12-01（追加）：WCU 新增**四个坐标输出端口** `wcu_block_x/wcu_block_y/wcu_grid_x/wcu_grid_y`（各 16bit，原样送出读入的坐标），作为 4 核 **MOV type 0011–0110** 的数据源；`wcu_spec.md` §2/§4/§5、`warp_spec.md`、`指令集表.md` MOV type 子表、`thread_core_spec.md` MOV 行/§5、`open_items.md` D5、`coding_roadmap.md`、`README.md` 已同步。
 - 2026-12-02：**调度器输出定案**——4 个「分配任务包」端口固定对应 4 槽位，每端口 `task`(1)+`task_addr`(16)+`grid_x/grid_y/block_x/block_y`(各16)，**不含 warp_id**（各 warp 写死固定编号）；派发看槽位 WCU `state=待机`。未写代码。
 - 2026-12-02（追加）：调度器新增 **3×32bit 读数据口 `rd_data0/1/2` + 3×16bit 读地址口 `rd_addr0/1/2`**（一一配对，单周期组合读，用途预留）。未写代码。
-- 2026-12-02（追加）：**GPU 顶层端口定案**——`start`(输入 1bit)、`done`(输出 1bit，两根独立)、`cfg_addr`(输入 16bit = block 配置列表基地址，接入调度器新增的 `cfg_base_addr`)；新建 `docs/gpu_spec.md`。调度器新增 **16bit 地址输入 `cfg_base_addr`**。未写代码、未提交。
+- 2026-12-02（追加）：**GPU 顶层端口定案**——`start`(输入 1bit)、`done`(输出 1bit，两根独立)、`cfg_addr`(输入 16bit = block 配置列表基地址，接入调度器新增的 `cfg_base_addr`)；新建 `docs/gpu/gpu_spec.md`。调度器新增 **16bit 地址输入 `cfg_base_addr`**。未写代码、未提交。
 - 2026-12-02（追加）：**调度器 6 寄存器读配置项（§3.1）**——把 `addr/addr+2/addr+4` 送 3 读地址口、32bit 按「高16 在前、低16 在后」拆入 6 寄存器（代码起始/下个 kernel 列表/block_x/block_y/grid_x/grid_y）。**block 行列迭代（§3.2）**——`cnt_x`/`cnt_y` 初值 0、换行 `cnt_x > block_x`、完成 `cnt_y > block_y`、完成后看 `cfg1`（=0 置 `done=1`；≠0 读新配置列表继续）。**GPU 全流程（gpu_spec §3.1）**——idle 轮询 `start`、`start=1` 组合读配置→下沿存寄存器进工作；每周期查槽位待机→组合设端口→下沿锁存+更新计数器；**阶段 C = WCU 启动 + BRU 全使能（同一阶段）**——**WCU 启动（wcu_spec §3.4）** 本周期组合设 mux/PC 并置 `init=1`、下沿 PC 生效；**BRU 新增输入 `br_init`**（接 WCU `init`，`1` 时下周期 `bru_en` 全 1）。均未写代码、未提交。
 - 2026-12-02（追加）：**warp 内存控制接口新增使能输入 `enable`**（`docs/warp/warp_mem_if_spec.md` §2.2，接 WCU 输出 `mem_en`）：`0` 关闭接口（不发起访存/取指/仲裁）、`1` 开启。**WCU 新增输出 `mem_en`**（§3.5）：收到全部核心停机→下周期置 0 关闭；收到新 block→下周期置 1 打开。未写代码、未提交。
 - 2026-12-02（追加）：**内存端口数匹配**（global_mem_controller_spec §2）= **16 读写 + 7 读**（4 warp×「4 读写+1 读」＋调度器 3 读）；**warp 内只对「同拍同地址普通写」仲裁**（优先级高的读写端口有请求、其余丢弃），读不仲裁（warp_mem_if_spec §3.1）；**warp 间仲裁（global_mem_controller_spec §3.2）**——同地址普通写按 warp 优先级 0>1>2>3 只取一个 warp 写请求、同地址读按广播给相关 warp 对应端口。读写同拍共存与原子同地址仲裁待细说。未写代码、未提交。
 - 2026-12-02（追加）：**GPU done 时机更正**（scheduler_spec §3.2 / gpu_spec §3.2）——调度器 `cnt_y > block_y`（全部 block 派发完）后**不能立即 done**，须**等所有 warp 槽位都执行完（进待机）**，再结合 `cfg1==0` 才置 `done=1`。未写代码、未提交。
 - 2026-12-03：**G 系待办闭合**（G1 start 上升沿/done 寄存器、G2 block 0 基计数、G3 链尾哨兵=0、G4 先判后派、G5 WCU 坐标寄存器、G6 block=warp 线程匹配、G7 task 上升沿脉冲、G8 读/取指当前周期、G9+H2 task 复位 init 脉冲、G10 读返回端口路由、G11 调度器读同策略、G13 编译器铺满）；**原子 G12/C2 与对齐 C3/G2 本期不实现**；**SYNC 添加规格（D4/H7，`docs/warp/sync_spec.md`，逻辑行为不落电路）**。
-- 2026-12-03（追加）：**GPU 顶层已实现**（`src/gpu.rs`：全局调度器 + 4 warp 槽位（4 核+BRU+PC+WCU）+ 全局内存仲裁 + SYNC 栅栏；`start` 上升沿 / `done` 寄存器；冒烟 6 周期跑通 PUSH/POP/DONE）。**新增 `docs/gpu_workflow.md`（工作流完整优化版）与详图** `docs/diagrams/architecture_gpu.mmd`。
+- 2026-12-03（追加）：**GPU 顶层已实现**（`src/gpu.rs`：全局调度器 + 4 warp 槽位（4 核+BRU+PC+WCU）+ 全局内存仲裁 + SYNC 栅栏；`start` 上升沿 / `done` 寄存器；冒烟 6 周期跑通 PUSH/POP/DONE）。**新增 `docs/gpu/gpu_workflow.md`（工作流完整优化版）与详图** `docs/diagrams/architecture_gpu.mmd`。
 - 2026-12-04：**内存真·多端口化**——`src/memory.rs` 增 `RwPort`/`RdPort` 与 `read_ports`/`write_ports`（16rw+7read，同址写按端口号低者优先、读同址广播）；`src/gpu.rs` 逐周期按端口驱动（取指 rd_0..3、数据 port_n=warp×4+core、调度器 rd_4..6），demo 行为不变。**架构/执行流图加配色**（`docs/diagrams/*.mmd`）。
 - 2026-12-04：新增**交互式架构图** `docs/diagrams/architecture_gpu.html`（自包含 HTML，Archify 风格：缩放/平移/点击节点详情抽屉/8 步执行流高亮演示）；README 与本文件 §2 已登记。
 - 2026-12-04：README 内嵌 **架构图静态预览** `docs/diagrams/architecture_gpu.png`（无头 Edge 渲染截屏），点击图片跳转交互式 HTML。
@@ -120,3 +117,5 @@
 - 2026-12-05：**修复 `run`/`step` 非交互环境卡死**——`prompt_kernel_base` 改为 TTY 才交互询问；非 TTY（管道/重定向/无控制台）读一行有则用之、否则默认 0，绝不阻塞；新增 `--cfg-base <HEX>`（或 `--cfg-base=<HEX>`）直接指定 kernel 表基址跳过询问；dist 重新打包（gpu-v0.1.0-windows-x64.exe/zip）；README 同步。- 2026-12-06：**接管整理**——`cargo check` 通过；PROJECT_STATUS §2 修正（全局内存控制器行更新为已实现落码、删除 §2 重复的 wcu_spec 行）；`tools/dump_xlsx.py` 删除（F5 收口，工作区未提交）；`coding_roadmap.md` 状态刷新至 2026-12-06（WCU/调度器/全局内存/warp 内存接口均已落码）。
 - 2026-12-07：**block 字段 0 基化**——汇编器 `block_x/block_y` 改为 `grid/warp_thread − 1`（0 基最大坐标，G2），grid<warp_thread 时报错；调度器 cfg 顺序裁定以汇编器发射顺序为准（cfg2/3=grid、cfg4/5=block，派发边界=cfg4/5，`gpu.rs` 已修正）；旧 `.hex`（count 语义）off-by-one，需重新汇编；README/README.dist 的 block/grid cfg 标注纠正。
 - 2026-12-07：**悬置项大清扫**——各 spec 悬置节按已定/已实现核对关闭（gpu/warp_mem_if/memory/global_mem_controller/thread_core/bru/pc/sync 全部清空，含 PC 停机保持、flags_valid 语义、16bit 半字寻址统一、SYNC 全局栅栏同拍释放、16rw+7read 仲裁口径等派生结论）；仅余 E1–E3 项目级（用户拍板）、F4 Mermaid、汇编器联调、BRU 溢出/原子=本期不实现；open_items D1/D2/H1/H5/H6 关闭。
+- 2026-12-09：**F4 关闭**——用户裁定 Mermaid 架构图不再保留，删除 `docs/diagrams/*.mmd`（architecture_modules / architecture_bru_flow / architecture_gpu）；README / gpu_workflow / 本文件 / coding_roadmap / `src/system.rs` 注释引用已同步；交互式 `architecture_gpu.html` / `architecture_gpu.png` 保留。
+- 2026-12-09：**docs 整理**——`gpu_spec.md` / `gpu_workflow.md` / `scheduler_spec.md` 移入 `docs/gpu/`，全仓交叉引用同步更新（README / 本文件 / coding_roadmap / open_items / display_spec / memory×2 / warp×2 / gpu 内部相对链接 / `src/gpu.rs`、`src/system.rs` 注释）；删除 `docs/superpowers/`（display 渐变任务已完成，plan/spec 归档文档移除，不再保留）；README 目录树移除已删除的 `tools/dump_xlsx.py`、修正 docs 子目录说明与重复标题。

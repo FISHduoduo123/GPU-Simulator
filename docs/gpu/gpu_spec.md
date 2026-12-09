@@ -6,7 +6,7 @@
 - 状态：**已实现**（端口 2026-12-02 定；装配连线/内存控制器端口仲裁/阶段衔接 2026-12-07 核对关闭，见 §4）
 - 更新日期：2026-12-07
 - 依据：用户确认（2026-12-02）
-- 关联：[`docs/scheduler_spec.md`](scheduler_spec.md)、[`docs/warp/warp_spec.md`](warp/warp_spec.md)、[`docs/memory/global_mem_controller_spec.md`](memory/global_mem_controller_spec.md)
+- 关联：[`docs/gpu/scheduler_spec.md`](scheduler_spec.md)、[`docs/warp/warp_spec.md`](../warp/warp_spec.md)、[`docs/memory/global_mem_controller_spec.md`](../memory/global_mem_controller_spec.md)
 
 ---
 
@@ -23,7 +23,7 @@ GPU = **全局调度器** + **4 个 warp 槽位**（每槽位一个 warp：4 核
 |---|---|---|---|
 | `start` | 输入 | 1bit | **启动信号**：**上升沿触发**启动 GPU（送调度器开始派发；此前「每周期轮询高电平」已更正） |
 | `done` | 输出 | 1bit | **完成信号**：由内部**寄存器**输出——全部 block 派发完(`cnt_y>block_y`)且所有 warp 都完事后，**下个周期上升沿**置 1；收到 `start` 上升沿后，**下个周期上升沿**清 0 |
-| `cfg_addr` | 输入 | 16bit | **block 配置列表基地址**（内存中配置列表头 `N` 所在半字地址，格式见 [`docs/scheduler_spec.md`](scheduler_spec.md) §4）；接入调度器新增的地址输入端口 `cfg_base_addr` |
+| `cfg_addr` | 输入 | 16bit | **block 配置列表基地址**（内存中配置列表头 `N` 所在半字地址，格式见 [`docs/gpu/scheduler_spec.md`](scheduler_spec.md) §4）；接入调度器新增的地址输入端口 `cfg_base_addr` |
 
 - `start` 与 `done` 为**两根独立端口**（start 入、done 出），非双向复用（2026-12-02 确认）。
 
@@ -59,7 +59,7 @@ GPU = **全局调度器** + **4 个 warp 槽位**（每槽位一个 warp：4 核
 - ✅ 2026-12-07：内部装配连线**已实现**——`src/gpu.rs`：GPU 顶层 = 调度器 + 4 warp 槽位 + 统一内存（+ 显示 FFI）；每拍顺序：取指/派发判定 → BRU → SYNC 栅栏 → 全局内存端口写（同址写按端口序 0>1>2>3）→ 读路由/广播 → `done` 判定（`cfg1==0` 且全待机）→ 下 kernel 链式或 done。
 - ✅ 2026-12-07：全局内存控制器端口与多 warp 仲裁**已实现**——`src/memory.rs` 16rw+7read 多端口；同址写按端口号优先；同址读广播；同址读写读旧值（G10/G11）。
 - ✅ 2026-12-07：各阶段逐拍衔接**已实现**——调度器先判后派（G4）→ WCU `init` 同拍 `br_init`/`core_init`（G9）→ BRU/各核上升沿复位 → 取指/访存组合同拍（G8）；SYNC 于第 7–8 步处理（`gpu.rs` step §7–8）。
-- 项目级（**未定，待用户**）：接口形态、运行方式、验收标准（[`docs/open_items.md`](open_items.md) E1–E3）。
+- 项目级（**未定，待用户**）：接口形态、运行方式、验收标准（[`docs/open_items.md`](../open_items.md) E1–E3）。
 
 ## 5 变更记录
 

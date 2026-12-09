@@ -24,7 +24,7 @@
 | warp 级内存控制接口 | `docs/warp/warp_mem_if_spec.md` | `src/gpu.rs` | 已实现（同地址 STR 优先级 0>1>2>3，2026-12-01；多端口化见下） |
 | 全局内存控制器 | `docs/memory/global_mem_controller_spec.md` | `src/memory.rs` + `src/gpu.rs` | 已实现（2026-12-03 端口定稿 16rw+7read；2026-12-04 多端口落码，同址写低端口优先、读广播） |
 | Warp 控制单元 WCU | `docs/warp/wcu_spec.md` | `src/gpu.rs`（`Wcu`） | 已实现（2026-12-03：工作/待机状态机、task 上升沿、init 复位、4 坐标寄存器、mem_en） |
-| 全局调度器 | `docs/scheduler_spec.md` | `src/gpu.rs`（`Scheduler`） | 已实现（2026-12-03：3 读口 6 寄存器、按行派发、kernel 链、done 寄存器） |
+| 全局调度器 | `docs/gpu/scheduler_spec.md` | `src/gpu.rs`（`Scheduler`） | 已实现（2026-12-03：3 读口 6 寄存器、按行派发、kernel 链、done 寄存器） |
 | 顶层 / CLI | — | `src/lib.rs`、`src/main.rs`、`Cargo.toml` | 已装配可运行（demo/run/step、hex 加载、s/m/q） |
 
 ## 2. 全局约定（写代码时必须一致）
@@ -34,7 +34,7 @@
 - **复位**：异步复位，所有状态初值 0。
 - **译码字段**：`op=I[23:20]`，`f_k = bits[20-4k : 17-4k]`，`k=1..5`（`f1=I[19:16]`…`f5=I[3:0]`），对应 xlsx 列 C..H。
 - **无第三方依赖**：纯 Rust `std`。
-- **指令事实来源**：`docs/指令集表.md`（24bit 逐条确认版）；原 `refs/GPU指令集.xlsx` 已移除，`tools/dump_xlsx.py` 失效待清理。
+- **指令事实来源**：`docs/指令集表.md`（24bit 逐条确认版）；原 `refs/GPU指令集.xlsx` 已移除，`tools/dump_xlsx.py` 已随 F5 删除（2026-12-06）。
 
 ## 3. 线程核心实现状态（对照 `docs/core/thread_core_spec.md` §3.3）
 
@@ -70,7 +70,7 @@
 
 - ~~H1 收尾~~ ✅ 2026-12-07 已定（派生自 G1/G3）：无独立 idle 态；start 上升沿进入工作、done 置位→停止步进；下一 start 上升沿清 done 重启；多 kernel 链在调度器内推进。
 - ~~H5/H6 残留小项~~ ✅ 2026-12-07 已闭合：H5=`start(next)` 同拍复位 `cnt_x/cnt_y` + `cfg_loaded=false`，下一周期 load_cfg；链尾 cfg1==0→done（scheduler_spec §3.2）；H6=读/写/取指组合同拍完成（G8），block 切换不存在跨拍在途读写。
-- **F4**：Mermaid 图未跟进调度器/WCU/全局内存控制器/warp 内存接口。
+- ~~**F4**~~ ✅ **2026-12-09 关闭**：用户裁定不要 Mermaid 图，已删除 `docs/diagrams/*.mmd`（模块/BRU/GPU 顶层三张）；README/gpu_workflow/PROJECT_STATUS 引用已同步；交互式 HTML/PNG 保留。
 - **项目级**：对外接口形态、运行方式、验收标准（open_items E1–E3，仍悬置，需用户拍板）。
 - **E4 汇编编译器**：`assembler/` 由独立会话维护，与本仓库联动验证（如 macro_out 镜像跑整机）。
 - 完整待办与建议顺序见 `docs/open_items.md`。

@@ -6,7 +6,7 @@
 - 状态：状态机与端口方向/编码**已确认（2026-12-01）**；部分端口待完善（见 §4）
 - 更新日期：2026-12-01
 - 依据：用户口头确认（2026-11-27 聚合；2026-12-01 状态机/端口）
-- 关联：`docs/warp/warp_spec.md`、`docs/core/thread_core_spec.md` §3.6（核心 status）、`docs/warp/pc_spec.md` §2（PC 跳转 mux）、`docs/scheduler_spec.md`
+- 关联：`docs/warp/warp_spec.md`、`docs/core/thread_core_spec.md` §3.6（核心 status）、`docs/warp/pc_spec.md` §2（PC 跳转 mux）、`docs/gpu/scheduler_spec.md`
 
 ---
 

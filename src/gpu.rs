@@ -1,4 +1,4 @@
-//! GPU 顶层（设备级）—— 规格见 `docs/gpu_spec.md`、`docs/scheduler_spec.md`、`docs/warp/wcu_spec.md`、`docs/warp/sync_spec.md`。
+//! GPU 顶层（设备级）—— 规格见 `docs/gpu/gpu_spec.md`、`docs/gpu/scheduler_spec.md`、`docs/warp/wcu_spec.md`、`docs/warp/sync_spec.md`。
 //!
 //! 内部组成：全局调度器（Scheduler）+ 4 个 warp 槽位（各含 4 线程核心 + BRU + PC + WCU）+
 //! 一块统一内存（[]`Memory`）+ 全局内存控制器（同地址普通写按 warp 优先级仲裁、读按地址路由/广播）+ 跨 warp SYNC 栅栏。

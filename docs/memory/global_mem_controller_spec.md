@@ -6,7 +6,7 @@
 - 状态：**已实现**（2026-12-04 多端口化落码：16rw+7read、组合同周期、同址写按序/读广播/读写同址读旧值；2026-12-07 核对关闭）
 - 更新日期：2026-12-07
 - 依据：用户确认（分支 `design/memory-decouple`）
-- 关联：`docs/memory/memory_spec.md`、`docs/warp/warp_spec.md` §4、`docs/scheduler_spec.md`、`docs/open_items.md` D1
+- 关联：`docs/memory/memory_spec.md`、`docs/warp/warp_spec.md` §4、`docs/gpu/scheduler_spec.md`、`docs/open_items.md` D1
 
 ---
 
@@ -23,7 +23,7 @@
 
 - **共 4 个 warp**，每个 warp 有 **4 个读写端口 + 1 个读端口**（读写端口取指通用、读端口作取指/共享读）。
   - 4 warp ⇒ **16 个读写端口 + 4 个读端口**。
-- **全局调度器**有 **3 个读端口**（`rd_addr0/1/2` + `rd_data0/1/2`，见 `docs/scheduler_spec.md` §3.1）。
+- **全局调度器**有 **3 个读端口**（`rd_addr0/1/2` + `rd_data0/1/2`，见 `docs/gpu/scheduler_spec.md` §3.1）。
 - 全局内存侧合计需提供：**16 读写 + 4 读（warp） + 3 读（调度器）= 16 读写 + 7 读端口**。
 
 > 说明：warp 的这一组端口对应其 warp 级内存控制接口（`docs/warp/warp_mem_if_spec.md`）；**已定：每核直连 4 组读写口 + 每 warp 1 取指读口直连**（2026-12-04 实现，未经 warp 内汇聚）。

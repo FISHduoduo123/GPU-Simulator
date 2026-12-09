@@ -2,14 +2,14 @@
 
 > 一句话作用：把「`start` → 派发 → 执行 → 同步 → 完成」整条 GPU 设备级流水讲清楚，供实现与对图。
 >
-> 对应实现：`src/gpu.rs`（`Gpu / Wcu / Warp / Scheduler`）；图：`docs/diagrams/architecture_gpu.mmd`（架构 + 执行流，单文件）。
-> 与本文件相互支撑的规格：`gpu_spec.md`、`scheduler_spec.md`、`warp/wcu_spec.md`、`warp/sync_spec.md`。
+> 对应实现：`src/gpu.rs`（`Gpu / Wcu / Warp / Scheduler`）；图：`docs/diagrams/architecture_gpu.html`（交互式架构 + 周期级执行流）。
+> 与本文件相互支撑的规格：`gpu_spec.md`、`scheduler_spec.md`、`../warp/wcu_spec.md`、`../warp/sync_spec.md`。
 
 - 模块：GPU 顶层
 - 状态：**工作流已定案（2026-12-03，含 G1..G13 全部决策）**；内部装配已按此实现
 - 更新日期：2026-12-03
 - 依据：用户确认（2026-11-27 ~ 2026-12-03）
-- 关联：`docs/gpu_spec.md`、`docs/scheduler_spec.md`、`docs/warp/warp_spec.md`、`docs/warp/wcu_spec.md`、`docs/warp/sync_spec.md`、`docs/memory/global_mem_controller_spec.md`
+- 关联：`docs/gpu/gpu_spec.md`、`docs/gpu/scheduler_spec.md`、`docs/warp/warp_spec.md`、`docs/warp/wcu_spec.md`、`docs/warp/sync_spec.md`、`docs/memory/global_mem_controller_spec.md`
 
 ---
 

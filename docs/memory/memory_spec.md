@@ -71,7 +71,7 @@
   | `rd_raddr_j` | 输入 | 16bit | 读地址 |
   | `rd_ren_j` | 输入 | 1bit | 读使能 |
   | `rd_rdata_j` | 输出 | 32bit | 读数据（当拍返回） |
-- **仲裁/同址语义**（沿用已定规则，见 `docs/scheduler_spec.md`、`docs/warp/warp_mem_if_spec.md`、`global_mem_controller`）：
+- **仲裁/同址语义**（沿用已定规则，见 `docs/gpu/scheduler_spec.md`、`docs/warp/warp_mem_if_spec.md`、`global_mem_controller`）：
   - 同一端口内同拍仅一个方向；**读优先于写**（同拍同地址读写，读到旧值）；
   - 跨端口**同地址读**：广播给所有请求该地址的端口；
   - 跨端口**同地址写**：按 warp 优先级 `warp 0 > 1 > 2 > 3`、同 warp 内按核索引 `0>1>2>3`，仅最高优先级端口写入，其余静默丢弃（读时不丢弃）；

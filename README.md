@@ -102,15 +102,14 @@ gpu --help                       # 帮助
 | ctr | 栈计数器（PUSH/POP 用，地址 = r15 + ctr） |
 | r0..r15 | 通用寄存器 |
 
-## 目录结构## 目录结构
+## 目录结构
 
 ```
 GPU/
 ├── Cargo.toml / README.md
 ├── docs/指令集表.md            # 指令集权威（24bit 编码，逐条确认）
-├── tools/dump_xlsx.py         # 重读指令集脚本（源 .xlsx 已移除，待清理）
 ├── assembler/                 # 汇编编译器（另一会话）
-├── docs/                      # 规格 / 清单 / 待办
+├── docs/                      # 规格（core/warp/memory/gpu/ 子目录）/ 清单 / 待办
 └── src/  lib.rs main.rs regfile.rs alu.rs fpu.rs thread_core.rs bru.rs memory.rs system.rs gpu.rs
 ```
 
@@ -128,8 +127,8 @@ GPU/
 | WCU（warp 控制单元） | `docs/warp/wcu_spec.md` | `src/gpu.rs`（Wcu） | **已实现**：工作/待机状态机，`task` 脉冲→Work+`mem_en`+坐标寄存器，`init` 复位 BRU/核心 |
 | Warp 内存接口 | `docs/warp/warp_mem_if_spec.md` | `src/gpu.rs` | 已实现（warp 内同址写仲裁 0>1>2>3；读广播） |
 | 全局内存控制器 | `docs/memory/global_mem_controller_spec.md` | `src/gpu.rs` | **已实现**：先读后写、同址写按 warp 优先级、读按端口路由/同址广播（G10/G11） |
-| 全局调度器 | `docs/scheduler_spec.md` | `src/gpu.rs`（Scheduler） | **已实现**：3 读口→6 寄存器，block 按行派发到 4 槽位，kernel 链式推进 |
-| GPU 顶层 | `docs/gpu_spec.md` | `src/gpu.rs`（Gpu/Wcu/Warp/Scheduler） | **已实现**：调度器 + 4 warp 槽位 + 全局内存仲裁 + SYNC 栅栏；`start` 上升沿 / `done` 寄存器 |
+| 全局调度器 | `docs/gpu/scheduler_spec.md` | `src/gpu.rs`（Scheduler） | **已实现**：3 读口→6 寄存器，block 按行派发到 4 槽位，kernel 链式推进 |
+| GPU 顶层 | `docs/gpu/gpu_spec.md` | `src/gpu.rs`（Gpu/Wcu/Warp/Scheduler） | **已实现**：调度器 + 4 warp 槽位 + 全局内存仲裁 + SYNC 栅栏；`start` 上升沿 / `done` 寄存器 |
 | SYNC（跨 warp 同步栅栏） | `docs/warp/sync_spec.md` | `src/gpu.rs` | 已实现（逻辑行为） |
 
 ## 文档
@@ -139,9 +138,8 @@ GPU/
 > 上图是静态预览；**点击图片**打开交互式版本（滚轮缩放 / 拖拽平移 / 点击节点看详情 / 8 步执行流演示）。
 
 - [`docs/指令集表.md`](docs/指令集表.md) — 24bit 指令集权威字段表（每条指令的编码与字段含义）
-- [`docs/gpu_spec.md`](docs/gpu_spec.md) — GPU 顶层端口（`start`/`done`/`cfg_addr`）与内部装配
-- [`docs/gpu_workflow.md`](docs/gpu_workflow.md) — **GPU 工作流（完整优化版）**：`start`→派发→执行→同步→完成 的整条流水
-- 架构/执行流图（**单文件、已配色区分模块**）：[`docs/diagrams/architecture_gpu.mmd`](docs/diagrams/architecture_gpu.mmd)（①模块架构 ②周期级执行流）
-- 交互式架构浏览（Archify 风格、自包含 HTML）：[`docs/diagrams/architecture_gpu.html`](docs/diagrams/architecture_gpu.html)（缩放/平移/点击节点看详情/8 步执行流演示，直接用浏览器打开）
+- [`docs/gpu/gpu_spec.md`](docs/gpu/gpu_spec.md) — GPU 顶层端口（`start`/`done`/`cfg_addr`）与内部装配
+- [`docs/gpu/gpu_workflow.md`](docs/gpu/gpu_workflow.md) — **GPU 工作流（完整优化版）**：`start`→派发→执行→同步→完成 的整条流水
+- 架构浏览（交互式、Archify 风格、自包含 HTML）：[`docs/diagrams/architecture_gpu.html`](docs/diagrams/architecture_gpu.html)（缩放/平移/点击节点看详情/8 步执行流演示，直接用浏览器打开）
 - 顶层索引：`docs/PROJECT_STATUS.md`（交接框架 + 文档指针）、`docs/coding_roadmap.md`（编码就绪清单）、`docs/open_items.md`（架构待办总表 A–E）
-- `docs/` 下另有各模块规格（core / warp / memory）与 Mermaid 架构图（`docs/diagrams/`）
+- `docs/` 下另有各模块规格（core / warp / memory / gpu）

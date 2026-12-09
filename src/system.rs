@@ -1,6 +1,6 @@
 //! 顶层装配 —— 四核心 SIMT warp + 共享 PC + 指令内存 + BRU + 数据内存。
 //!
-//! 连接关系（对应 `docs/architecture_modules.mmd`）：
+//! 连接关系（见 `docs/gpu/gpu_spec.md`、`docs/warp/warp_spec.md`）：
 //! ```text
 //!   PC ──addr──▶ 统一内存 ──instr──▶ 4× ThreadCore（同一指令广播）
 //!                                       │ 分支端口/标志/掩码

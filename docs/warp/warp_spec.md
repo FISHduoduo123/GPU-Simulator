@@ -32,7 +32,7 @@
 - BRU 汇总分支请求、判定条件、给出新 PC 与 4 核使能（详见 `docs/warp/bru_spec.md`）。
 
 ## 4. 已定 / 已实现
-- warp 与外部接口：**已实现（2026-12-04，design/memory-decouple 落地）**——统一内存挂在 GPU 顶层（`src/gpu.rs`），warp 不持有内存；取指（4 端口 addr=pc）与访存经 warp 内存接口出入全局控制器（[`docs/warp/warp_mem_if_spec.md`](docs/warp/warp_mem_if_spec.md)）。
+- warp 与外部接口：**已实现（2026-12-04，design/memory-decouple 落地）**——统一内存挂在 GPU 顶层（`src/gpu.rs`），warp 不持有内存；取指（4 端口 addr=pc）与访存经 warp 内存接口出入全局控制器（[`docs/warp/warp_mem_if_spec.md`](warp_mem_if_spec.md)）。
 - warp 内访存冲突仲裁：**已实现**——同拍同地址 STR 按核 0>1>2>3 优先（低优先级静默丢弃）；同址 LDR 广播；读写同址读旧值（G10）（`src/gpu.rs`）。
 - 项目级（未定，待用户）：接口形态/运行方式/验收标准（`docs/open_items.md` E1–E3）。
 
@@ -41,7 +41,7 @@
 - 2026-11-26：统一文档格式。
 - 2026-11-27：新增 4 个 warp 外部输入端口 `block_x/block_y/grid_x/grid_y`（16bit，4 核共享；原误称 32bit 已更正），供 MOV type 0011–0110 读取。
 - 2026-11-28：新增 `warp_id`(16) 外部输入端口——warp 二维编号（x 高8/y 低8，同 thread id 打包），4 核共享，默认 0，供 MOV type 0010 读取。**已落码**（`GpuSystem::set_warp_inputs`，cargo build 通过并实测）。
-- 2026-11-30：新增 [`docs/warp/warp_mem_if_spec.md`](docs/warp/warp_mem_if_spec.md)（warp 级内存控制接口）—— 同拍同地址 STR 仲裁规则已定（优先级 0>1>2>3，只写一个、其余静默丢弃；LDR 同地址都读）。未写代码。
+- 2026-11-30：新增 [`docs/warp/warp_mem_if_spec.md`](warp_mem_if_spec.md)（warp 级内存控制接口）—— 同拍同地址 STR 仲裁规则已定（优先级 0>1>2>3，只写一个、其余静默丢弃；LDR 同地址都读）。未写代码。
 - 2026-12-01：**新增 WCU**（见 `docs/warp/wcu_spec.md`）—— 工作/待机状态机 + `state`/`task`/`wcu_jump_addr`/`wcu_jump_req`/`pc_mux_sel`；**PC 跳转地址改二选一 mux**：`pc_mux_sel=0` 取 BRU、`=1` 取 WCU（见 `docs/warp/pc_spec.md` §2）。未写代码。
 - 2026-12-01（追加）：WCU 新增**地址读取端口 `task_addr`**（来自全局调度器的 kernel 地址，原样输出给 PC）与 **4 个坐标端口** `grid_x/grid_y/block_x/block_y`（16bit）；**warp 级端口集合 = WCU 端口 ∪ warp 内存控制器端口**。
 - 2026-12-01（追加）：坐标经 WCU **四个坐标输出端口** `wcu_block_x/wcu_block_y/wcu_grid_x/wcu_grid_y` 原样送出，作为 4 核 **MOV type 0011–0110** 的数据源。未写代码。
