@@ -314,7 +314,7 @@ pub struct Gpu {
     pub cfg_base: u16,
     /// 统一内存（指令 + 数据同源）。
     pub mem: Memory,
-    /// 显存显示屏监听器（spec: docs/display_spec.md）：与内存同步的 256×128 RGB565 帧缓冲。
+    /// 显存显示屏（spec: docs/display_spec.md，v2 控制端口方案）：帧缓冲只在控制端口事件（REFRESH/CLEAR）时更新。
     pub display: Framebuffer,
     pub sched: Scheduler,
     pub warps: [Warp; NWARP],
@@ -352,10 +352,7 @@ impl Gpu {
     /// 用已装载好的内存构造 GPU（用于从 .hex/汇编程序镜像启动）。
     pub fn with_memory(mem: Memory, cfg_base: u16) -> Self {
         let mut g = Self::new(0, cfg_base);
-        // 镜像预装的显存内容（如 .hex 里的 0x8000+ 段）同步进帧缓冲
-        let mut disp = Framebuffer::new();
-        disp.sync_from_memory(|a| mem.peek((a & 0xFFFF) as usize));
-        g.display = disp;
+        // 不做内存→帧缓冲同步：上电黑屏，只有控制端口 REFRESH 才会把内存显存搬上屏（spec §4/§5）
         g.mem = mem;
         g
     }
@@ -515,10 +512,22 @@ impl Gpu {
         // 6) 多端口内存单周期：先读（旧值，同址端口广播），后写（同址写按端口号低者优先）
         let (rwdata, _rd) = self.mem.read_ports(&rwp, &[RdPort::default(); N_RD_PORTS]);
         let won = self.mem.write_ports(&rwp);
-        // 6b) 显存监听：把仲裁后实际落盘的写同步进帧缓冲（spec: 每写显存的周期后生效）
+        // 6b) 屏幕控制端口：半字 0x0000 实际发生写 → 边沿检测（spec: 显示屏 v2 §4）
+        //     低半字命中 0x0000 → 取 wdata[15:0]；高半字在 0xFFFF 回绕到 0x0000 → 取 wdata[31:16]。
         for (i, p) in rwp.iter().enumerate() {
-            if won[i] {
-                self.display.apply_write(p.addr, p.be, p.wdata);
+            if !won[i] {
+                continue;
+            }
+            let a = (p.addr & 0xFFFF) as usize;
+            if p.be & 0b01 != 0 && a == 0x0000 {
+                let v = (p.wdata & 0xFFFF) as u16;
+                let mem = &self.mem;
+                self.display.control_write(v, |addr| mem.peek((addr as usize) & 0x1FFFF));
+            }
+            if p.be & 0b10 != 0 && a == 0xFFFF {
+                let v = ((p.wdata >> 16) & 0xFFFF) as u16;
+                let mem = &self.mem;
+                self.display.control_write(v, |addr| mem.peek((addr as usize) & 0x1FFFF));
             }
         }
         for k in 0..NWARP {

@@ -309,15 +309,13 @@ mod win32_display {
             self.open
         }
 
-        /// 刷入最新帧并处理窗口消息；窗口已关闭则不做事。
-        pub fn pump_and_present(&mut self, frame: &Framebuffer) {
+        /// 处理窗口消息；仅当 `frame` 有新帧（初始化/REFRESH/CLEAR）时才重绘。
+        pub fn pump_and_present(&mut self, frame: &mut Framebuffer) {
             if !self.open {
                 return;
             }
-            let mut pixels = Vec::with_capacity(256 * 128);
-            frame.fill_bgra32(&mut pixels);
+            let dirty = frame.take_dirty();
             unsafe {
-                PIXELS.with(|p| *p.borrow_mut() = pixels);
                 let mut msg = Msg {
                     hwnd: 0,
                     message: 0,
@@ -334,6 +332,12 @@ mod win32_display {
                     TranslateMessage(&msg);
                     DispatchMessageW(&msg);
                 }
+                if !dirty {
+                    return; // 无新帧：不重绘（画面内容不变）
+                }
+                let mut pixels = Vec::with_capacity(256 * 128);
+                frame.fill_bgra32(&mut pixels);
+                PIXELS.with(|p| *p.borrow_mut() = pixels);
                 let hdc = GetDC(self.hwnd);
                 if hdc != 0 {
                     draw_client(self.hwnd, hdc);
@@ -483,7 +487,7 @@ fn run_device(args: &[String], step_mode: bool) -> ExitCode {
         win32_display::DisplayWindow::open()
     };
     if let Some(d) = display.as_mut() {
-        d.pump_and_present(&g.display); // 初始帧（全黑或镜像内容）
+        d.pump_and_present(&mut g.display); // 初始帧（黑屏）
     }
 
     let mut window_closed = false;
@@ -491,7 +495,7 @@ fn run_device(args: &[String], step_mode: bool) -> ExitCode {
     print_gpu(&g, &out);
     loop {
         if let Some(d) = display.as_mut() {
-            d.pump_and_present(&g.display);
+            d.pump_and_present(&mut g.display);
             if !d.is_open() {
                 println!("[窗口已关闭] 退出（已运行 {} 周期）", out.cycle);
                 window_closed = true;

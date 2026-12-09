@@ -49,7 +49,7 @@
 | 线程核 | 译码 + ALU/FPU + 寄存器组，SIMT 锁步执行 | `core/thread_core_spec.md` |
 | 全局内存控制器 | 16 读写 + 7 读端口；同址写低端口优先、读广播 | `memory/global_mem_controller_spec.md` |
 | 统一内存 | 64K×16bit 大端，指令区/数据区同源 | `memory/memory_spec.md` |
-| 显示屏外设 | 显存映射 256×128 RGB565，`gpu run` 弹 Win32 窗口实时显示 | `display_spec.md` |
+| 显示屏外设 | 显存映射 256×128 RGB565；`0x0000` 控制端口（REFRESH/CLEAR），写显存不直接上屏 | `display_spec.md` |
 
 ## 3. 核心概念速查
 
@@ -85,7 +85,7 @@
 - **字节使能**：核心 `BE_CORE=01`、取指 `BE_FETCH=11`；数据读写 `LDR/STR` 32bit。
 - **PUSH/POP**：走普通读写请求（无专用端口）；地址 = `r15 + 16bit 栈计数器`（PUSH 下拍 +1，POP 本拍组合 −1、下拍提交）。
 - **端口**：16 读写 + 7 读（`src/memory.rs` 的 `read_ports`/`write_ports`）；同址写按低端口优先、同址读广播、读写同拍读旧值；全部**当前周期组合完成**。
-- **显存映射**：`0x8000–0xFFFF` = 256×128 RGB565（`addr = 0x8000 | (x<<7) | y`）；`gpu run` 时 Win32 窗口实时显示（关窗即退出）。见 `display_spec.md`。
+- **显存映射**：`0x8000–0xFFFF` = 256×128 RGB565（`addr = 0x8000 | (x<<7) | y`）；写显存不直接上屏——半字 `0x0000` 控制端口：bit0 REFRESH 上升沿→全屏刷新（内存→帧缓冲）、bit1 CLEAR 上升沿→黑屏（内存不动），`gpu run` 时 Win32 窗口按事件重绘（关窗即退出）。见 `display_spec.md`。
 
 ## 6. 指令集速览
 
@@ -113,7 +113,7 @@
 | `src/system.rs` | warp 装配（4×核+BRU+PC）+ 单 warp 运行器 | `warp/warp_spec.md`、`warp/pc_spec.md` |
 | `src/gpu.rs` | GPU 顶层：`Scheduler` / `Wcu` / `Warp` / `Gpu` + SYNC 栅栏 | `gpu/gpu_spec.md`、`gpu/scheduler_spec.md`、`warp/wcu_spec.md` |
 | `src/memory.rs` | 统一内存（16rw+7read 多端口） | `memory/memory_spec.md`、`memory/global_mem_controller_spec.md` |
-| `src/display.rs` | 显存帧缓冲（纯 std，Win32 FFI 在 `main.rs`） | `display_spec.md` |
+| `src/display.rs` | 显存帧缓冲 + `0x0000` 控制端口边沿检测（纯 std，Win32 FFI 在 `main.rs`） | `display_spec.md` |
 | `src/main.rs` | CLI（`run`/`step`、`--cfg-base`、`.hex` 加载、s/m/q 单步） | README |
 
 ## 8. 实现状态总览
@@ -158,7 +158,7 @@
 | `warp/*_spec.md` | `warp_spec` / `bru_spec` / `pc_spec` / `wcu_spec` / `warp_mem_if_spec` / `sync_spec` |
 | `memory/*_spec.md` | 统一内存 + 全局内存控制器（16rw+7read） |
 | `指令集表.md` | 24bit 编码权威（已逐条确认） |
-| `display_spec.md` | 显存显示屏（0x8000–0xFFFF，RGB565，Win32 窗口） |
+| `display_spec.md` | 显存显示屏（0x8000–0xFFFF，RGB565）+ `0x0000` 控制端口（刷新/清屏） |
 | `diagrams/architecture_gpu.html` | 交互式架构图（浏览器打开，含 8 步执行流演示）；`…png` 为静态预览 |
 
 ## 12. 环境与坑

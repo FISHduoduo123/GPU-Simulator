@@ -1,10 +1,13 @@
-//! 显存显示屏外设——规格见 `docs/display_spec.md`。
+//! 显存显示屏外设——规格见 `docs/display_spec.md`（2026-12-09 v2 控制端口方案）。
 //!
 //! 纯逻辑模型（无窗口、无平台依赖，可单测）：
 //! - 256×128 画面，每像素 16bit RGB565，映射到统一内存 `0x8000–0xFFFF`；
 //! - 地址 → 像素：`addr = 0x8000 | (x<<7) | y`，x=`addr[14:7]`（列，0–255）、y=`addr[6:0]`（行，0–127）；
-//! - 内存**原样存储**，本模块在写路径上做**监听**（`apply_write` 复刻 `memory_spec.md` §3.2 的字节使能语义）；
-//! - 逐写即刷新：任何 VRAM 写置 `dirty`，上位（GUI）据此把最新帧上屏。
+//! - **写显存不改变屏幕**；屏幕只由半字 `0x0000` 控制端口的上升沿事件改变：
+//!   - bit0 (REFRESH) 上升沿 → 从内存全量拷贝 `0x8000–0xFFFF` → 帧缓冲（置 dirty）；
+//!   - bit1 (CLEAR)   上升沿 → 帧缓冲直接置黑（内存内容不动）；
+//!   - 两位同时 0→1：先 CLEAR 再 REFRESH（最终 = 内存内容）；
+//! - 上电/重置为黑屏（`new()` 置 dirty，开窗后首次提交一次）。
 //!
 //! 窗口/绘制（Win32 FFI 零依赖）在命令行入口 `src/main.rs`，不在本模块。
 
@@ -53,21 +56,24 @@ pub fn rgb565_to_bgra32(v: u16) -> u32 {
     (b as u32) | ((g as u32) << 8) | ((r as u32) << 16)
 }
 
-/// 显存帧缓冲（256×128）。内存原样存储，本对象监听写并维护像素副本。
+/// 显存帧缓冲（256×128）。像素副本只在控制端口事件（REFRESH/CLEAR）时更新。
 #[derive(Debug, Clone)]
 pub struct Framebuffer {
     /// 行主序 `px[y * FB_W + x]`，初值 0（RGB565 0 = 黑色）。
     px: Vec<u16>,
-    /// 自上次 `take_dirty` 后是否有 VRAM 写发生。
+    /// 自上次 `take_dirty` 后是否有新帧需要上屏（REFRESH / CLEAR / 初始化）。
     dirty: bool,
+    /// 上一次写入半字 `0x0000` 控制端口的值（用于上升沿检测；上电初值 0）。
+    ctrl_prev: u16,
 }
 
 impl Framebuffer {
-    /// 空帧缓冲：全黑。
+    /// 空帧缓冲：全黑；dirty=true 以便开窗后首次提交一次黑屏帧。
     pub fn new() -> Self {
         Self {
             px: vec![0u16; FB_PIXELS],
-            dirty: false,
+            dirty: true,
+            ctrl_prev: 0,
         }
     }
 
@@ -92,8 +98,8 @@ impl Framebuffer {
         out.extend(self.px.iter().map(|&v| rgb565_to_bgra32(v)));
     }
 
-    /// 把内存 0x8000–0xFFFF 的内容整段同步进帧缓冲（镜像预装/重置用），并置 dirty。
-    pub fn sync_from_memory(&mut self, read: impl Fn(u32) -> u16) {
+    /// 全量从内存刷新：把 0x8000–0xFFFF 拷入帧缓冲（REFRESH 用），置 dirty。
+    pub fn refresh_from_memory(&mut self, read: impl Fn(u32) -> u16) {
         let base = FB_BASE as u32;
         for off in 0..FB_PIXELS {
             self.px[off] = read(base + off as u32);
@@ -101,22 +107,29 @@ impl Framebuffer {
         self.dirty = true;
     }
 
-    /// 写路径监听：复刻 `Memory::write32` 的字节使能语义（`be[0]`→addr 低 16 位、`be[1]`→addr+1 高 16 位），
-    /// 仅落入显存段的字节更新对应像素；有更新则置 dirty。
-    pub fn apply_write(&mut self, addr: u32, be: u8, wdata: u32) {
-        if be & 0b01 != 0 {
-            self.write_unit(addr, (wdata & 0xFFFF) as u16);
-        }
-        if be & 0b10 != 0 {
-            self.write_unit(addr.wrapping_add(1), ((wdata >> 16) & 0xFFFF) as u16);
-        }
+    /// 帧缓冲直接置黑（内存内容不动），置 dirty（CLEAR 用）。
+    pub fn clear_black(&mut self) {
+        self.px.fill(0);
+        self.dirty = true;
     }
 
-    fn write_unit(&mut self, addr: u32, v: u16) {
-        if let Some((x, y)) = addr_xy(addr) {
-            self.px[y * FB_W + x] = v;
-            self.dirty = true;
+    /// 半字 `0x0000` 控制端口写：边沿检测（上升沿）触发 CLEAR / REFRESH。
+    ///
+    /// - bit0 (REFRESH) 0→1：全量刷新（先执行 bit1 的清屏，见下）。
+    /// - bit1 (CLEAR)   0→1：帧缓冲置黑（内存不动）。
+    /// - 两位同时 0→1：先 CLEAR 再 REFRESH（最终 = 内存内容）。
+    /// - 其余位忽略；`prev` 状态只在本函数被调用（即 0x0000 发生写）时更新。
+    pub fn control_write(&mut self, value: u16, read: impl Fn(u32) -> u16) {
+        let prev = self.ctrl_prev;
+        let rise0 = (value & 0b001) != 0 && (prev & 0b001) == 0;
+        let rise1 = (value & 0b010) != 0 && (prev & 0b010) == 0;
+        if rise1 {
+            self.clear_black();
         }
+        if rise0 {
+            self.refresh_from_memory(read);
+        }
+        self.ctrl_prev = value;
     }
 }
 
@@ -162,24 +175,93 @@ mod tests {
     }
 
     #[test]
-    fn apply_write_stores_and_dirties() {
+    fn new_starts_black_and_dirty() {
         let mut fb = Framebuffer::new();
-        assert!(!fb.take_dirty());
-        // 写 (x=0,y=0): addr=FB_BASE，be=01（低 16 位）
-        fb.apply_write(FB_BASE as u32, 0b01, 0x0000_F800); // 当前单元低16位=0xF800（红）
-        assert_eq!(fb.get(0, 0), 0xF800);
-        assert!(fb.take_dirty());
-        // 不在显存段 → 不置 dirty
-        fb.apply_write(0x1234, 0b01, 0xFFFF);
-        assert!(!fb.take_dirty());
+        assert!(fb.take_dirty()); // 上电黑屏，首个 present 画一次黑
+        assert_eq!(fb.get(0, 0), 0);
+        assert!(!fb.take_dirty()); // 取走后不再 dirty
     }
 
     #[test]
-    fn sync_from_memory_fills() {
+    fn refresh_copies_memory_and_dirties() {
+        // 模拟内存：地址 = 像素值（低 16 位）
+        let mem = |a: u32| (a & 0xFFFF) as u16;
         let mut fb = Framebuffer::new();
-        // 模拟内存：地址 = 像素
-        fb.sync_from_memory(|a| (a & 0xFFFF) as u16);
+        let _ = fb.take_dirty(); // 初始 dirty 取走
+        fb.refresh_from_memory(mem);
         assert_eq!(fb.get(1, 0), FB_BASE + 1);
+        assert_eq!(fb.get(255, 127), 0xFFFF);
         assert!(fb.take_dirty());
+    }
+
+    #[test]
+    fn clear_black_fills_zero_but_memory_untouched() {
+        let mem = |a: u32| (a & 0xFFFF) as u16;
+        let mut fb = Framebuffer::new();
+        let _ = fb.take_dirty();
+        fb.refresh_from_memory(mem);
+        let _ = fb.take_dirty();
+        fb.clear_black();
+        assert_eq!(fb.get(1, 0), 0);
+        assert_eq!(fb.get(255, 127), 0);
+        assert!(fb.take_dirty());
+    }
+
+    #[test]
+    fn control_refresh_rising_edge_only() {
+        let mem = |_a: u32| 0x07E0u16; // 全绿
+        let mut fb = Framebuffer::new();
+        let _ = fb.take_dirty();
+        // bit0 0→1：触发 REFRESH
+        fb.control_write(0b001, mem);
+        assert!(fb.take_dirty());
+        assert_eq!(fb.get(10, 10), 0x07E0);
+        // bit0 保持 1 再写：不应再触发（无上升沿）
+        fb.control_write(0b001, mem);
+        assert!(!fb.take_dirty());
+        // 回到 0 再写 1：再次触发
+        fb.control_write(0b000, mem);
+        fb.control_write(0b001, mem);
+        assert!(fb.take_dirty());
+    }
+
+    #[test]
+    fn control_clear_rising_edge_blacks_screen() {
+        let mem = |_a: u32| 0xFFFF; // 全白
+        let mut fb = Framebuffer::new();
+        let _ = fb.take_dirty();
+        fb.control_write(0b001, mem); // REFRESH → 全白
+        let _ = fb.take_dirty();
+        assert_eq!(fb.get(5, 5), 0xFFFF);
+        // bit1 上升沿 → 黑屏（内存不动）
+        fb.control_write(0b010, mem);
+        assert_eq!(fb.get(5, 5), 0);
+        assert!(fb.take_dirty());
+        // 再 REFRESH 可恢复内存内容
+        fb.control_write(0b000, mem);
+        fb.control_write(0b001, mem);
+        assert_eq!(fb.get(5, 5), 0xFFFF);
+    }
+
+    #[test]
+    fn control_both_bits_clear_then_refresh() {
+        let mem = |_a: u32| 0x1234u16;
+        let mut fb = Framebuffer::new();
+        let _ = fb.take_dirty();
+        // 两位同时 0→1：先 CLEAR（黑）再 REFRESH（= 内存）→ 最终等于内存
+        fb.control_write(0b011, mem);
+        assert_eq!(fb.get(7, 7), 0x1234);
+        assert!(fb.take_dirty());
+    }
+
+    #[test]
+    fn control_unrelated_bits_ignored() {
+        let mem = |_a: u32| 0x1234u16;
+        let mut fb = Framebuffer::new();
+        let _ = fb.take_dirty();
+        // bit2/bit5 非 0，但 bit0/bit1 无边沿 → 不触发、不置 dirty
+        fb.control_write(0b100100, mem);
+        assert!(!fb.take_dirty());
+        assert_eq!(fb.get(0, 0), 0);
     }
 }

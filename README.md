@@ -15,7 +15,7 @@
 - FP16（IEEE 754 half）浮点：HADD/HSUB/HMUL/HRECIP/HFMA/HMAX/HMIN/HCVT。
 - 全局块调度：block 按行发派到多 warp 槽位；kernel 链表（`cfg1`）链式推进。
 - 整机运行模式：`run`（连续）与 `step`（交互单步，`s/m/q`），均运行完整 GPU（调度器 + 4 warp + 全局内存 + SYNC）。
-- 显存映射显示：`0x8000–0xFFFF` 映射 256×128 RGB565 帧缓冲，`gpu run` 时 Win32 窗口实时显示（关窗即退出）。
+- 显存映射显示：`0x8000–0xFFFF` 映射 256×128 RGB565；写显存不直接上屏，半字 `0x0000` 控制端口触发刷新（bit0）/清屏（bit1），`gpu run` 时 Win32 窗口按事件重绘（关窗即退出）。
 
 ## 快速上手（两种方式）
 
@@ -131,7 +131,7 @@ GPU/
 | 全局调度器 | `docs/gpu/scheduler_spec.md` | `src/gpu.rs`（Scheduler） | **已实现**：3 读口→6 寄存器，block 按行派发到 4 槽位，kernel 链式推进 |
 | GPU 顶层 | `docs/gpu/gpu_spec.md` | `src/gpu.rs`（Gpu/Wcu/Warp/Scheduler） | **已实现**：调度器 + 4 warp 槽位 + 全局内存仲裁 + SYNC 栅栏；`start` 上升沿 / `done` 寄存器 |
 | SYNC（跨 warp 同步栅栏） | `docs/warp/sync_spec.md` | `src/gpu.rs` | 已实现（逻辑行为） |
-| 显存显示屏 | `docs/display_spec.md` | `src/display.rs`（Win32 FFI 在 `main.rs`） | 已实现（0x8000–0xFFFF → 256×128 RGB565 窗口） |
+| 显存显示屏 | `docs/display_spec.md` | `src/display.rs`（Win32 FFI 在 `main.rs`） | 已实现（0x8000–0xFFFF → 256×128 RGB565；`0x0000` 控制端口触发刷新/清屏） |
 
 ## 文档
 
