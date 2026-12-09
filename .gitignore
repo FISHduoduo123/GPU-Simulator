@@ -22,3 +22,4 @@ Thumbs.db
 .dsh-ops-update-*.lock
 # Release 构建产物
 /dist
+work/

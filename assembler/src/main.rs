@@ -1922,12 +1922,37 @@ fn fp_hfma(op: &[String], line: usize) -> Result<u32> {
     let f4 = parse_reg(&op[3], line)?;
     Ok(build(0x5, f1, f2, f3, f4, 0x4))
 }
-/// HCVT dest src（两种 func 变体均接受两操作数）。
+/// HCVT dest src [func]
+/// func 缺省 = 0x7（i2f）；func = 0x8（f2i，RNE）。
+/// func 可用 `.define` 常量（如 F2I）或裸数值给出。
 fn fp_cvt(op: &[String], line: usize) -> Result<u32> {
-    require(op, 2, "HCVT 需要 2 个操作数: 目的 源", line)?;
+    if op.len() > 3 {
+        return Err(AsmError::at(
+            line,
+            "HCVT 最多 3 个操作数: 目的 源 [func]",
+        ));
+    }
+    if op.len() < 2 {
+        return Err(AsmError::at(
+            line,
+            "HCVT 需要 2 或 3 个操作数: 目的 源 [func]",
+        ));
+    }
     let f1 = parse_reg(&op[0], line)?;
     let f2 = parse_reg(&op[1], line)?;
-    Ok(build(0x5, f1, f2, 0, 0, 0x7))
+    let func = if op.len() == 3 {
+        let v = field4(op[2].as_str(), line, "func")?;
+        if v != 0x7 && v != 0x8 {
+            return Err(AsmError::at(
+                line,
+                &format!("HCVT func 仅支持 0x7(i2f)/0x8(f2i): {v}"),
+            ));
+        }
+        v
+    } else {
+        0x7
+    };
+    Ok(build(0x5, f1, f2, 0, 0, func))
 }
 
 // 访存

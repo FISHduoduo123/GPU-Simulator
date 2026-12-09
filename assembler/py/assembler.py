@@ -1406,10 +1406,18 @@ def fp_hfma(op, line):
 
 
 def fp_cvt(op, line):
-    require(op, 2, "HCVT 需要 2 个操作数: 目的 源", line)
+    if len(op) > 3:
+        raise AsmError("HCVT 最多 3 个操作数: 目的 源 [func]", line=line)
+    if len(op) < 2:
+        raise AsmError("HCVT 需要 2 或 3 个操作数: 目的 源 [func]", line=line)
     f1 = parse_reg(op[0], line)
     f2 = parse_reg(op[1], line)
-    return build(0x5, f1, f2, 0, 0, 0x7)
+    func = 0x7
+    if len(op) == 3:
+        func = field4(op[2], line, "func")
+        if func not in (0x7, 0x8):
+            raise AsmError(f"HCVT func 仅支持 0x7(i2f)/0x8(f2i): {func}", line=line)
+    return build(0x5, f1, f2, 0, 0, func)
 
 
 def mem_str(op, line, symbols):
