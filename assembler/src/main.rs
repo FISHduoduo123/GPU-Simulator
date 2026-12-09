@@ -2641,7 +2641,8 @@ mod tests_parse {
 // 内存布局与符号解析。
 //
 // 已确认的内存映像（半字寻址：一个地址 = 一个 16bit 半字，大端）：
-// - 全局静态数据区从地址 0 起，`.half/.space` 连续；每个 16bit 半字占 1 个地址。
+// - 地址 0 保留（填 0 占位，留给其他设备的控制映射），全局静态数据区从地址 1 起；
+//   `.half/.space` 连续；每个 16bit 半字占 1 个地址。
 // - 每个 `.kernel` 内部：先局部静态区，再指令区；每条指令占 2 个半字地址（PC 步长 +2）。
 // - 数据区标签 → 该数据起始地址；指令区标签 → 该标签下第一条指令地址。
 
@@ -2689,7 +2690,8 @@ pub fn layout(
     Vec<(u16, u16)>, // 每 kernel: (启动列表基址, 代码起始地址)
 )> {
     let mut symbols: HashMap<String, u16> = HashMap::new();
-    let mut addr: u32 = 0;
+    // 地址 0 保留（填 0 占位，其他设备的控制映射），镜像内容从地址 1 开始
+    let mut addr: u32 = 1;
 
     // 1) 全局数据区（`prog.data`）→ 全局符号表
     for item in &prog.data {
@@ -2857,13 +2859,13 @@ mod tests_layout {
     fn addr_calc_halfword() {
         let p = half_prog();
         let (sym, _ks, ia, _kb) = layout(&p).unwrap();
-        // 半字寻址：.half 4 值(0..3)；.space 8 个(4..11)；
-        // kernel 启动列表 6 个(12..17)；指令区 @18
-        assert_eq!(sym["mat_A"], 0);
-        assert_eq!(sym["mat_C"], 4);
-        assert_eq!(sym["loop"], 18);
-        assert_eq!(ia[0].addr, 18);
-        assert_eq!(ia[1].addr, 20); // 每条指令占 2 个半字地址
+        // 半字寻址：地址 0 保留；.half 4 值(1..4)；.space 8 个(5..12)；
+        // kernel 启动列表 6 个(13..18)；指令区 @19
+        assert_eq!(sym["mat_A"], 1);
+        assert_eq!(sym["mat_C"], 5);
+        assert_eq!(sym["loop"], 19);
+        assert_eq!(ia[0].addr, 19);
+        assert_eq!(ia[1].addr, 21); // 每条指令占 2 个半字地址
     }
 
     #[test]
@@ -2900,13 +2902,13 @@ mod tests_layout {
             }],
         };
         let (sym, ks, ia, _kb) = layout(&p).unwrap();
-        // 全局数据区 g @0..1；kernel 启动列表 6 个 @2..7；
-        // kernel 局部静态区 loc@8 (4 半字) loc2@12 (2 半字) 入局部表；指令 @14
-        assert_eq!(sym["g"], 0);
-        assert_eq!(ks[0]["loc"], 8);
-        assert_eq!(ks[0]["loc2"], 12);
-        assert_eq!(sym["start"], 14);
-        assert_eq!(ia[0].addr, 14);
+        // 地址 0 保留；g @1..2；kernel 启动列表 6 个 @3..8；
+        // 局部静态区 loc@9 (4 半字)、loc2@13 (2 半字) 入局部表；指令 @15
+        assert_eq!(sym["g"], 1);
+        assert_eq!(ks[0]["loc"], 9);
+        assert_eq!(ks[0]["loc2"], 13);
+        assert_eq!(sym["start"], 15);
+        assert_eq!(ia[0].addr, 15);
     }
 }
 // ==================== 模块: output ====================
@@ -3462,10 +3464,11 @@ pub fn compile(source: &str, base_dir: &Path) -> Result<Artifact> {
     let (symbols, kernel_locals, _instr_addrs, kernel_bases) = layout(&program)?;
 
     // 逐区域构建字镜像 + 记录内存区域（半字寻址）
-    let mut words: Vec<u16> = Vec::new();
-    let mut regions: Vec<Region> = Vec::new();
+    // 地址 0 保留（填 0 占位，其他设备的控制映射），镜像内容从地址 1 开始
+    let mut words: Vec<u16> = vec![0];
+    let mut regions: Vec<Region> = vec![Region::new("保留区（地址 0，其他设备控制映射）", 0, 1)];
     let mut launch_lists: Vec<LaunchList> = Vec::new();
-    let mut addr: usize = 0;
+    let mut addr: usize = 1;
 
     // 全局数据区
     let mut start = addr;
@@ -3683,23 +3686,24 @@ DONE
     #[test]
     fn launch_list_per_kernel() {
         // 每个 kernel 前固定 6 半字启动列表：
-        //   布局 = 全局数据(4 半字 0..3)
-        //         + k0 启动列表(半字 4..9) + k0 指令(半字 10..13)
-        //         + k1 启动列表(半字 14..19) + k1 指令(半字 20..23)
-        //   共 24 半字。
+        //   布局 = 地址 0 保留(1 半字) + 全局数据(4 半字 1..4)
+        //         + k0 启动列表(半字 5..10) + k0 指令(半字 11..14)
+        //         + k1 启动列表(半字 15..20) + k1 指令(半字 21..24)
+        //   共 25 半字。
         let a = compile(SRC, Path::new(".")).unwrap();
-        assert_eq!(a.words.len(), 24, "共 24 半字");
-        // k0(mat_add) 启动列表 @4：代码起始=10，next = k1启动列表基址=14
-        let b0 = 4usize;
-        assert_eq!(a.words[b0], 10, "k0 代码起始地址");
-        assert_eq!(a.words[b0 + 1], 14, "k0 next = k1 启动列表基址");
+        assert_eq!(a.words.len(), 25, "共 25 半字");
+        assert_eq!(a.words[0], 0, "地址 0 保留（填 0）");
+        // k0(mat_add) 启动列表 @5：代码起始=11，next = k1启动列表基址=15
+        let b0 = 5usize;
+        assert_eq!(a.words[b0], 11, "k0 代码起始地址");
+        assert_eq!(a.words[b0 + 1], 15, "k0 next = k1 启动列表基址");
         assert_eq!(a.words[b0 + 2], 32, "k0 grid_x");
         assert_eq!(a.words[b0 + 3], 16, "k0 grid_y");
         assert_eq!(a.words[b0 + 4], 3, "k0 block_x = 32/8 - 1");
         assert_eq!(a.words[b0 + 5], 3, "k0 block_y = 16/4 - 1");
-        // k1(mat_scale) 启动列表 @14：代码起始=20，next=0（链尾）
-        let b1 = 14usize;
-        assert_eq!(a.words[b1], 20, "k1 代码起始地址");
+        // k1(mat_scale) 启动列表 @15：代码起始=21，next=0（链尾）
+        let b1 = 15usize;
+        assert_eq!(a.words[b1], 21, "k1 代码起始地址");
         assert_eq!(a.words[b1 + 1], 0, "k1 next = 链尾");
         assert_eq!(a.words[b1 + 2], 8, "k1 grid_x");
         assert_eq!(a.words[b1 + 3], 8, "k1 grid_y");
@@ -3714,12 +3718,13 @@ DONE
     #[test]
     fn unconfigured_kernel_still_gets_list() {
         // 无 .CONFIG 的 kernel 也固定占 6 半字启动列表：
-        //   全局 x 1 半字(0)；k 启动列表(1..6)；k 指令 DONE(7..8)；共 9 半字。
+        //   地址 0 保留(1 半字)；全局 x 1 半字(1)；k 启动列表(2..7)；k 指令 DONE(8..9)；共 10 半字。
         let src = ".DATA\nx: .half 1\n.kernel k :\nDONE\n";
         let a = compile(src, Path::new(".")).unwrap();
-        assert_eq!(a.words.len(), 9, "共 9 半字");
-        let b = 1usize;
-        assert_eq!(a.words[b], 7, "代码起始地址");
+        assert_eq!(a.words.len(), 10, "共 10 半字");
+        assert_eq!(a.words[0], 0, "地址 0 保留（填 0）");
+        let b = 2usize;
+        assert_eq!(a.words[b], 8, "代码起始地址");
         assert_eq!(a.words[b + 1], 0, "next = 链尾");
         assert_eq!(a.words[b + 2], 0, "grid_x 未配置");
         assert_eq!(a.words[b + 3], 0, "grid_y 未配置");

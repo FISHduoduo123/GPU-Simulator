@@ -1222,7 +1222,8 @@ def insert_data(symbols, addr, item):
 
 def layout(prog):
     symbols = {}
-    addr = [0]
+    # 地址 0 保留（填 0 占位，其他设备的控制映射），镜像内容从地址 1 开始
+    addr = [1]
 
     # 1) 全局数据区
     for item in prog.data:
@@ -1839,8 +1840,9 @@ def compile_source(source, base_dir):
     program = parse(expanded)
     symbols, kernel_locals, _instr_addrs, kernel_bases = layout(program)
 
-    words = []
-    regions = []
+    # 地址 0 保留（填 0 占位，其他设备的控制映射），镜像内容从地址 1 开始
+    words = [0]
+    regions = [Region("保留区（地址 0，其他设备控制映射）", 0, 1)]
     launch_lists = []
 
     # 全局数据区
