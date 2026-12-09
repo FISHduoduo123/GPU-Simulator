@@ -1,7 +1,8 @@
-//! GPU 模拟器命令行入口：加载程序镜像，运行到 HLT/DONE 或上限，逐周期打印整机状态。
+//! GPU 模拟器命令行入口：加载程序镜像，运行到 HLT/DONE 或上限，默认安静运行（仅结束时打印摘要行）；--trace 恢复逐周期三表打印。
 //!
 //! 用法：
-//!   gpu run <程序文件> [最大周期] [--cfg-base HEX]
+//!   gpu run <程序文件> [最大周期] [--cfg-base HEX] [--trace]
+//!   --trace：run 模式逐周期打印整机状态（默认安静，仅结束时打印摘要行）
 //!   gpu step <程序文件> [周期数] [--cfg-base HEX] —— 逐周期推进（整机单步）
 //!
 //! 程序文件支持两类：
@@ -390,7 +391,7 @@ fn main() -> ExitCode {
 fn print_help() {
     println!(
         "GPU 模拟器命令行\n\n\
-         用法：\n  gpu run <程序文件> [最大周期] [--cfg-base HEX]\n  gpu step <程序文件> [周期数] [--cfg-base HEX]\n\n\
+         用法：\n  gpu run <程序文件> [最大周期] [--cfg-base HEX] [--trace]\n  gpu step <程序文件> [周期数] [--cfg-base HEX]\n\n         --trace：run 模式逐周期打印整机三表；默认安静，run 结束时仅打印摘要行。\n\n\
          非交互环境（stdin 非 TTY / 管道 / 重定向）下不再阻塞：读一行有则用之，否则默认 1；\n\
          也可用 --cfg-base <HEX>（或 --cfg-base=<HEX>）直接指定，完全跳过询问。\n\
          run/step 都是整机运行（调度器 + 4 warp + 全局内存 + SYNC）。启动时先载入程序镜像，\n\
@@ -430,10 +431,11 @@ fn load_memory(body: &str) -> Result<(Memory, String), String> {
     }
 }
 
-/// 运行整机（run / step 共用）：载入镜像 → 询问 kernel 表基址 → 逐周期打印整机状态。
+/// 运行整机（run / step 共用）：载入镜像 → 询问 kernel 表基址 → 默认安静运行（仅结束时打印摘要行）；--trace 恢复逐周期三表打印。
 fn run_device(args: &[String], step_mode: bool) -> ExitCode {
     // 提取 --cfg-base <HEX>（可选；给了就不再询问 kernel 表基址）
     let mut cfg_base_arg: Option<String> = None;
+    let mut trace = false;
     let mut pos: Vec<&String> = Vec::with_capacity(args.len());
     let mut i = 0;
     while i < args.len() {
@@ -447,6 +449,9 @@ fn run_device(args: &[String], step_mode: bool) -> ExitCode {
             i += 2;
         } else if let Some(v) = a.strip_prefix("--cfg-base=") {
             cfg_base_arg = Some(v.to_string());
+            i += 1;
+        } else if a == "--trace" {
+            trace = true;
             i += 1;
         } else {
             pos.push(a);
@@ -492,14 +497,24 @@ fn run_device(args: &[String], step_mode: bool) -> ExitCode {
 
     let mut window_closed = false;
     let mut out = g.step(true); // 回车 → 一次 start 上升沿
-    print_gpu(&g, &out);
+    if trace || step_mode {
+        print_gpu(&g, &out);
+    }
+    let mut pump_tick: u64 = 0;
     loop {
+        // 窗口每 256 周期才泵一次消息（PeekMessageW 为系统调用，逐周期调用浪费）；
+        // 未到点只查 dirty 决定是否重绘（此时不碰消息队列）
         if let Some(d) = display.as_mut() {
-            d.pump_and_present(&mut g.display);
-            if !d.is_open() {
-                println!("[窗口已关闭] 退出（已运行 {} 周期）", out.cycle);
-                window_closed = true;
-                break;
+            pump_tick += 1;
+            let due = pump_tick >= 256 || g.display.is_dirty();
+            if due {
+                pump_tick = 0;
+                d.pump_and_present(&mut g.display);
+                if !d.is_open() {
+                    println!("[窗口已关闭] 退出（已运行 {} 周期）", out.cycle);
+                    window_closed = true;
+                    break;
+                }
             }
         }
         if out.done {
@@ -517,7 +532,9 @@ fn run_device(args: &[String], step_mode: bool) -> ExitCode {
             }
         }
         out = g.step(false);
-        print_gpu(&g, &out);
+        if trace || step_mode {
+            print_gpu(&g, &out);
+        }
     }
     // 模拟结束但窗口还开着：保持显示直到用户关闭（spec：关窗 = 退出进程）
     if !window_closed {

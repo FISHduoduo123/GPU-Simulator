@@ -37,24 +37,75 @@
 ```bash
 cargo build --release                          # 无 MSVC 时项目已内置 MinGW(x86_64-pc-windows-gnu) 配置，直接 cargo build 即可
 .\target\x86_64-pc-windows-gnu\release\gpu.exe run <程序文件>
-cargo run --bin gpu -- run <程序文件> [最大周期] # 或这样直接跑
+cargo run --release --bin gpu -- run <程序文件>   # 或这样直接跑（release，快）
 ```
 
 ## 命令行
 
-通用规则：
-- 所有**地址一律 16 进制**（`0x`/`0X` 前缀可有可无，`1000` 即 `0x1000`），空=0，范围 0..65535，越界拒绝。
-- 程序文件类型按首行是否含 `:` 判定：**.hex 内存镜像**（每行 `地址: 字0 字1 …`，地址/字均为 16 进制半字）或**汇编/24bit 十六进制**（每行一条指令，`#` 注释、支持助记符，见 `--help`）。
+### 通用规则
+
+- 子命令：`run`（连续运行）与 `step`（交互单步），两者都跑**整个 GPU**（调度器 + 4 warp + 全局内存 + SYNC）。
+- **地址一律 16 进制**：可带 `0x`/`0X` 前缀，也可省略（`1000` 即 `0x1000`）；范围 0..65535，越界拒绝。地址提示的空行一般表示 0，**唯一例外**：kernel 表基址的空行 = `0x0001`（地址 0 保留给控制端口）。
+- 程序文件类型按首行是否含 `:` 判定：**.hex 内存镜像**（每行 `地址: 字0 字1 …`，地址/字均为 16 进制半字），或**汇编/24bit 十六进制**（每行一条指令，`#` 注释、支持助记符，见 `--help`）。
+- 退出码：`0` 正常结束（done / 单步主动退出）；`1` 参数错误或镜像载入失败。
+- `gpu --help` 打印完整帮助。
+
+### `gpu run` —— 连续运行
 
 ```bash
-gpu run  <程序文件> [最大周期] [--cfg-base HEX]   # 整机连续运行（缺省 1000000 周期上限）
-gpu step <程序文件> [周期数]   [--cfg-base HEX]   # 整机单步（缺省周期上限不限）
-gpu --help                       # 帮助
+gpu run <程序文件> [最大周期] [--cfg-base HEX] [--trace]
 ```
 
-- `run` / `step` 均运行**整个 GPU**（调度器 + 4 warp + 全局内存 + SYNC）。
-- 启动时先载入镜像，再询问 **kernel 表基址**（16 进制，回车=0x0001=收到一次 start 上升沿即开始）。非交互环境（stdin 非 TTY / 管道 / 重定向）下不再阻塞：读一行有则用之，否则默认 1；也可用 `--cfg-base <HEX>` 直接指定并跳过询问。
-- `step` 每周期提示：`s` 或空行=下一周期，`m`=以 .hex 格式打印当前内存，`q`/EOF=退出；HLT/DONE 后自动结束。
+| 参数 | 说明 |
+|---|---|
+| `<程序文件>` | 必填。`.hex` 镜像或汇编源文件 |
+| `[最大周期]` | 可选，缺省 `1000000`；到达上限即停止并打印一行状态摘要 |
+| `--cfg-base HEX` | 可选（`--cfg-base 0x0001` 或 `--cfg-base=0x0001`）。直接指定 **kernel 表基址**并跳过询问；不给时：交互模式回车 = `0x0001`；非 TTY（管道/重定向）读一行有则用之、否则默认 `0x0001` |
+| `--trace` | 可选。恢复**逐周期三表打印**；默认安静，run 结束时仅打印一行摘要（如 `[done] …` / `[达到最大周期 …]` / `[窗口已关闭] …`） |
+
+行为要点：
+
+- 启动顺序：先载入镜像 → 询问 kernel 表基址（回车 = `0x0001`，随即产生一次 start 上升沿开始执行）→ 建 GPU 并打印 `== GPU 设备：… kernel 表基址=0x… 最大 N 周期 ==` → 开 Win32 显示窗口。
+- 仅 `run` 开窗（`step` 不开）；窗口与模拟并行推进，**关掉窗口即退出进程**；模拟先结束时窗口保持显示，等待关窗。
+- 显存映射：`0x8000–0xFFFF` 映射 256×128 RGB565 屏，写显存不直接上屏；半字写 `0x0000` 控制端口触发 REFRESH（bit0，全屏刷新）/ CLEAR（bit1，黑屏不动内存），bit0|bit1 = 先清后刷。窗口仅在 REFRESH/CLEAR/初始化三时机重绘。
+
+### `gpu step` —— 交互单步
+
+```bash
+gpu step <程序文件> [周期数] [--cfg-base HEX]
+```
+
+- `[周期数]` 为单步上限，缺省**不限**。
+- 每走一周期提示一次：`s` 或空行 = 下一周期；`m` = 以 `.hex` 镜像格式打印当前内存（不消耗周期）；`q` 或 EOF = 退出。
+- HLT/DONE 后自动结束。适合配合逐周期三表观察。
+
+### 性能（重要）
+
+debug 构建慢一个数量级以上。发布级速度：
+
+```bash
+cargo run --release -- run <程序文件>
+# 再激进一档（本机专用指令集）：
+RUSTFLAGS="-C target-cpu=native" cargo run --release -- run <程序文件>
+```
+
+`Cargo.toml` 的 `[profile.release]` 已启用 fat LTO + `codegen-units=1` + `opt-level=3`。
+
+### 常用示例
+
+```bash
+# 最常用：release 跑一个镜像，回车确认默认 0x0001 起点
+cargo run --release -- run render3d/tetra.hex
+
+# 不交互：直接指定 kernel 表基址
+cargo run --release -- run tetra.hex --cfg-base 0x0001
+
+# 看逐周期细节（三表）
+cargo run --release -- run tetra.hex --trace
+
+# 单步调试，最多 100 周期
+cargo run --bin gpu -- step tetra.hex 100
+```
 
 ## 状态输出各表每列含义
 

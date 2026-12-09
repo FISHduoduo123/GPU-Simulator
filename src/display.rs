@@ -85,6 +85,11 @@ impl Framebuffer {
     }
 
     /// 是否已有待上屏的新内容（读取后清零）。
+    /// 只读窥视 dirty 位（不取走）。
+    pub fn is_dirty(&self) -> bool {
+        self.dirty
+    }
+
     pub fn take_dirty(&mut self) -> bool {
         let d = self.dirty;
         self.dirty = false;

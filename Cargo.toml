@@ -9,6 +9,12 @@ readme = "README.md"
 # authors = ["姓名 <邮箱>"]
 # license = "MIT"
 
+[profile.release]
+# 极限优化：LTO + 单 codegen unit（对纯计算模拟器收益明显）
+lto = "fat"
+codegen-units = 1
+opt-level = 3
+
 [dependencies]
 
 [[bin]]
