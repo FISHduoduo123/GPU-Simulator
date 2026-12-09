@@ -5,7 +5,8 @@
 > 硬性规则：未得到用户明确说「写代码」前，不输出实现代码；说「编译」只给命令。
 
 - 工作区：`D:\Codes\GPU`
-- 更新日期：2026-12-06
+- 更新日期：2026-12-09
+- 架构总览：先读 `docs/ARCHITECTURE.md`（本文只列落码状态）
 
 ---
 
@@ -26,6 +27,7 @@
 | Warp 控制单元 WCU | `docs/warp/wcu_spec.md` | `src/gpu.rs`（`Wcu`） | 已实现（2026-12-03：工作/待机状态机、task 上升沿、init 复位、4 坐标寄存器、mem_en） |
 | 全局调度器 | `docs/gpu/scheduler_spec.md` | `src/gpu.rs`（`Scheduler`） | 已实现（2026-12-03：3 读口 6 寄存器、按行派发、kernel 链、done 寄存器） |
 | 顶层 / CLI | — | `src/lib.rs`、`src/main.rs`、`Cargo.toml` | 已装配可运行（demo/run/step、hex 加载、s/m/q） |
+| 显存显示屏 | `docs/display_spec.md` | `src/display.rs`（Win32 FFI 在 `main.rs`） | 已实现（2026-12，256×128 RGB565 窗口） |
 
 ## 2. 全局约定（写代码时必须一致）
 
@@ -78,5 +80,6 @@
 ## 7. 变更记录
 - 2026-11-24：创建本文件。
 - 2026-11-25：§6 增加指向 `docs/open_items.md` 的入口。
+- 2026-12-09：§1 新增显存显示屏行；指针更新为 `docs/ARCHITECTURE.md` 总览；更新日期刷新。
 - 2026-11-26：更新状态（24bit 重排、BRU、CLI 已实现）；同步各归属文档小节号；格式统一。
 - 2026-12-06：状态全面刷新至当前落码进度（WCU/调度器/全局内存/warp 内存接口/访存/SYNC 均已实现；原子本期不实现）；§4 顺序表与 §6 待办重写。

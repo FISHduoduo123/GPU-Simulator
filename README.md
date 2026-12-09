@@ -15,6 +15,7 @@
 - FP16（IEEE 754 half）浮点：HADD/HSUB/HMUL/HRECIP/HFMA/HMAX/HMIN/HCVT。
 - 全局块调度：block 按行发派到多 warp 槽位；kernel 链表（`cfg1`）链式推进。
 - 整机运行模式：`run`（连续）与 `step`（交互单步，`s/m/q`），均运行完整 GPU（调度器 + 4 warp + 全局内存 + SYNC）。
+- 显存映射显示：`0x8000–0xFFFF` 映射 256×128 RGB565 帧缓冲，`gpu run` 时 Win32 窗口实时显示（关窗即退出）。
 
 ## 快速上手（两种方式）
 
@@ -110,7 +111,7 @@ GPU/
 ├── docs/指令集表.md            # 指令集权威（24bit 编码，逐条确认）
 ├── assembler/                 # 汇编编译器（另一会话）
 ├── docs/                      # 规格（core/warp/memory/gpu/ 子目录）/ 清单 / 待办
-└── src/  lib.rs main.rs regfile.rs alu.rs fpu.rs thread_core.rs bru.rs memory.rs system.rs gpu.rs
+└── src/  lib.rs main.rs regfile.rs alu.rs fpu.rs thread_core.rs bru.rs memory.rs system.rs gpu.rs display.rs
 ```
 
 ## 组件与状态
@@ -130,6 +131,7 @@ GPU/
 | 全局调度器 | `docs/gpu/scheduler_spec.md` | `src/gpu.rs`（Scheduler） | **已实现**：3 读口→6 寄存器，block 按行派发到 4 槽位，kernel 链式推进 |
 | GPU 顶层 | `docs/gpu/gpu_spec.md` | `src/gpu.rs`（Gpu/Wcu/Warp/Scheduler） | **已实现**：调度器 + 4 warp 槽位 + 全局内存仲裁 + SYNC 栅栏；`start` 上升沿 / `done` 寄存器 |
 | SYNC（跨 warp 同步栅栏） | `docs/warp/sync_spec.md` | `src/gpu.rs` | 已实现（逻辑行为） |
+| 显存显示屏 | `docs/display_spec.md` | `src/display.rs`（Win32 FFI 在 `main.rs`） | 已实现（0x8000–0xFFFF → 256×128 RGB565 窗口） |
 
 ## 文档
 
@@ -137,6 +139,7 @@ GPU/
 
 > 上图是静态预览；**点击图片**打开交互式版本（滚轮缩放 / 拖拽平移 / 点击节点看详情 / 8 步执行流演示）。
 
+- [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — **架构总览 + 新会话接手路线**（先读这份）
 - [`docs/指令集表.md`](docs/指令集表.md) — 24bit 指令集权威字段表（每条指令的编码与字段含义）
 - [`docs/gpu/gpu_spec.md`](docs/gpu/gpu_spec.md) — GPU 顶层端口（`start`/`done`/`cfg_addr`）与内部装配
 - [`docs/gpu/gpu_workflow.md`](docs/gpu/gpu_workflow.md) — **GPU 工作流（完整优化版）**：`start`→派发→执行→同步→完成 的整条流水
