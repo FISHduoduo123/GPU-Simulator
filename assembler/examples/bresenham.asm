@@ -7,8 +7,8 @@
 
 .kernel line_tri :
 .CONFIG
-grid_x = 1
-grid_y = 1
+grid_x = 2
+grid_y = 2
 warp_thread_x = 2
 warp_thread_y = 2
     MOV r13 1               // warp_thread_id  → 每核唯一 (x<<8)|y

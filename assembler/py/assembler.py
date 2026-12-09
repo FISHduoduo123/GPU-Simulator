@@ -158,10 +158,11 @@ class KernelConfig:
         return KernelConfig(line)
 
     def block_x(self):
-        return self.grid_x // self.warp_thread_x
+        # 0 基最大坐标 = grid / warp_thread - 1（与 Rust 版一致，见 commit 7a1bf69）
+        return self.grid_x // self.warp_thread_x - 1
 
     def block_y(self):
-        return self.grid_y // self.warp_thread_y
+        return self.grid_y // self.warp_thread_y - 1
 
 
 class Instr:
@@ -1857,6 +1858,9 @@ def compile_source(source, base_dir):
             raise at(cfg.line, ".kernel {} 的 .CONFIG 缺少 grid_x/grid_y（或为 0）".format(kernel.name))
         if cfg.warp_thread_x == 0 or cfg.warp_thread_y == 0:
             raise at(cfg.line, ".kernel {} 的 .CONFIG 缺少 warp_thread_x/warp_thread_y（或为 0）".format(kernel.name))
+        if cfg.grid_x // cfg.warp_thread_x == 0 or cfg.grid_y // cfg.warp_thread_y == 0:
+            raise at(cfg.line, ".kernel {} 的 grid（{}x{}）小于 warp_thread（{}x{}），放不下至少一个 block".format(
+                kernel.name, cfg.grid_x, cfg.grid_y, cfg.warp_thread_x, cfg.warp_thread_y))
         if (cfg.grid_x % cfg.warp_thread_x != 0) or (cfg.grid_y % cfg.warp_thread_y != 0):
             eprintln("[assembler] 警告: 行 {}: kernel {} 的 grid 不能被 warp_thread 整除，"
                      "block 数按整数除法截断".format(cfg.line, kernel.name))

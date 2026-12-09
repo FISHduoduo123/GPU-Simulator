@@ -9,12 +9,13 @@ if "%~1"=="" (
   exit /b 1
 )
 cd /d "%~dp0.."
-set "BIN=target\release\assembler.exe"
+set "BIN=target\x86_64-pc-windows-gnu\release\assembler.exe"
 set "RUSTUP_TOOLCHAIN=stable-x86_64-pc-windows-gnu"
+rem 产物路径与仓库根 .cargo/config.toml 的 [build] target 保持一致（target\x86_64-pc-windows-gnu\release\）
 set "CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=gcc"
 if not exist "%BIN%" (
   echo Building release binary with GNU toolchain, please wait ...
-  cargo build --release
+  cargo build --release --target x86_64-pc-windows-gnu
   if errorlevel 1 goto :buildfail
 )
 set "FAILED=0"

@@ -19,7 +19,7 @@ cargo run -- examples/bresenham.asm target/bresenham.hex       # 画线示例（
 cargo run -- examples/display_test.asm target/display_test.hex # 四色条显示
 ```
 
-**快速编译**：`examples\compile.bat` —— 把一个或多个 `.asm` 文件拖到图标上（或 `examples\compile.bat <a.asm> [b.asm ...]`），每个输入自动在同目录生成同名 `.hex`；脚本自动以项目根目录为工作目录，优先用已编译的 `target\release\assembler.exe`，没有则先 `cargo build --release`。
+**快速编译**：`examples\compile.bat` —— 把一个或多个 `.asm` 文件拖到图标上（或 `examples\compile.bat <a.asm> [b.asm ...]`），每个输入自动在同目录生成同名 `.hex`；脚本自动以项目根目录为工作目录，优先用已编译的 `target\x86_64-pc-windows-gnu\release\assembler.exe`（与仓库根 `.cargo/config.toml` 的目标一致），没有则先 `cargo build --release --target x86_64-pc-windows-gnu`。
 
 - 错误与警告走 **stderr**（带 `文件:行号` 定位）；成功退出码 0。
 - 编译**成功**时向 **stdout** 打印四段报告（§6）。
