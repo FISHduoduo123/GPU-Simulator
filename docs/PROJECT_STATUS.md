@@ -6,7 +6,7 @@
 
 - 工作区：`D:\Codes\GPU`
 - 项目：GPU 模拟器 —— 用 Rust 代码模拟 GPU 硬件行为并提供对应接口
-- 更新日期：2026-12-06
+- 更新日期：2026-12-09
 
 ---
 
@@ -16,6 +16,7 @@
 3. **所有进度用中文汇报**。
 4. 设计决策一律**先逐项与用户确认、不猜测**；确认结果才落入对应规格文档。
 5. 用户说「提交」时，把**当前项目最新进度提交并推送**到 GitHub（仓库 `FISHduoduo123/GPU-Simulator`）。
+6. **测试/运行由用户亲自执行，agent 不自行测试**：`cargo test`、`cargo run`、模拟器各类运行（如 `--cfg-base` smoke test、`run`/`step`/`gpu gpu`）一律不由 agent 执行；agent 只交付改动与可执行命令建议，由用户运行并反馈结果（为此省下时间）。
 
 ## 2. 设计文档指针（实时为准，勿在本文件固化内容）
 | 文档 | 侧重点 |
@@ -119,3 +120,4 @@
 - 2026-12-07：**悬置项大清扫**——各 spec 悬置节按已定/已实现核对关闭（gpu/warp_mem_if/memory/global_mem_controller/thread_core/bru/pc/sync 全部清空，含 PC 停机保持、flags_valid 语义、16bit 半字寻址统一、SYNC 全局栅栏同拍释放、16rw+7read 仲裁口径等派生结论）；仅余 E1–E3 项目级（用户拍板）、F4 Mermaid、汇编器联调、BRU 溢出/原子=本期不实现；open_items D1/D2/H1/H5/H6 关闭。
 - 2026-12-09：**F4 关闭**——用户裁定 Mermaid 架构图不再保留，删除 `docs/diagrams/*.mmd`（architecture_modules / architecture_bru_flow / architecture_gpu）；README / gpu_workflow / 本文件 / coding_roadmap / `src/system.rs` 注释引用已同步；交互式 `architecture_gpu.html` / `architecture_gpu.png` 保留。
 - 2026-12-09：**docs 整理**——`gpu_spec.md` / `gpu_workflow.md` / `scheduler_spec.md` 移入 `docs/gpu/`，全仓交叉引用同步更新（README / 本文件 / coding_roadmap / open_items / display_spec / memory×2 / warp×2 / gpu 内部相对链接 / `src/gpu.rs`、`src/system.rs` 注释）；删除 `docs/superpowers/`（display 渐变任务已完成，plan/spec 归档文档移除，不再保留）；README 目录树移除已删除的 `tools/dump_xlsx.py`、修正 docs 子目录说明与重复标题。
+- 2026-12-09：**新增硬性规则 6**（用户裁定）——测试/运行由用户亲自执行，agent 不自行测试（`cargo test` / `cargo run` / 模拟器各类运行）；agent 只交付改动与命令建议，由用户运行反馈结果。
