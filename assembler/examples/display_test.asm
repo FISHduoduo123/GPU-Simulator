@@ -110,4 +110,8 @@ X_LOOP:
     ADD r2 r2 r14            // y++
     SUB r8 r2 r15
     BRAF Y_LOOP 6
+    // 触发一次全屏刷新（控制端口 0x0000：bit0=REFRESH，0→1 上升沿）
+    STR r0 r0 r0               // [0x0000] = 0（重臂）
+    LDI r3 1
+    STR r3 r0 r0               // [0x0000] = 1 → REFRESH
     DONE

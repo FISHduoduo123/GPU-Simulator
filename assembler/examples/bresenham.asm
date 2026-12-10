@@ -98,6 +98,11 @@ DRAW_LOOP:
     SUB r12 r3 r5           // y-y1
     SEL r15 r14 r0 0        // yeq = EQ?1:0
     AND r13 r13 r15         // done = xeq & yeq
+    // 触发全屏刷新（控制端口 0x0000：bit0=REFRESH，0→1 上升沿）：
+    // 每轮重臂 0 再写入 done；本核到终点时 0→1，触发 REFRESH。
+    // 最后到终点的核触发后，整帧（含其他核已写完的像素）被拷贝进帧缓冲。
+    STR r0 r0 r0            // [0x0000] = 0（重臂）
+    STR r13 r0 r0           // [0x0000] = done
     SUB r12 r13 r0          // flags: NE = done!=0
     DONEF 1                 // 到达 → 本核 DONE
     BRA DRAW_LOOP 0         // 未到 → 回循环（无条件，全体同步）
