@@ -536,11 +536,23 @@ fn run_device(args: &[String], step_mode: bool) -> ExitCode {
             print_gpu(&g, &out);
         }
     }
-    // 模拟结束但窗口还开着：保持显示直到用户关闭（spec：关窗 = 退出进程）
+    // 模拟结束但窗口还开着：保留最后画面，终端按回车退出（关窗同样退出）
     if !window_closed {
         if let Some(d) = display.as_mut() {
-            println!("[窗口保持] 关闭 gpu-display 窗口退出");
-            while d.pump() {
+            println!("[完成] 屏幕保留最后画面；在终端按回车退出（也可关闭窗口）。");
+            let (tx, rx) = std::sync::mpsc::channel::<()>();
+            std::thread::spawn(move || {
+                let mut line = String::new();
+                let _ = std::io::stdin().read_line(&mut line);
+                let _ = tx.send(());
+            });
+            loop {
+                if !d.pump() {
+                    break; // 关窗退出
+                }
+                if rx.try_recv().is_ok() {
+                    break; // 终端回车退出
+                }
                 std::thread::sleep(std::time::Duration::from_millis(30));
             }
         }

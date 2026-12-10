@@ -1,7 +1,7 @@
 # 显存显示屏外设规格 — GPU 模拟器
 
 - 模块：显示屏外设（memory-mapped display，256×128，RGB565）+ **屏幕控制端口**
-- 状态：设计确认（2026-12-09 重新设计，替换 2026-12-06 的"逐写即刷新"方案；实现待改）
+- 状态：v2 已实现并提交（commit 01f283b，2026-12-09 实现 / 12-10 文档同步）；GUI 实机冒烟待用户运行验证（render3d 会话的 spin 演示）
 - 依据：用户逐项确认（2026-12-09）：控制端口=`0x0000`；bit0=REFRESH（上升沿）、bit1=CLEAR（上升沿）；写照常入内存；同时置位先清后刷；其余位忽略；清屏黑但内存不动
 - 关联：`docs/memory/memory_spec.md`、`docs/gpu/gpu_spec.md`、`docs/ARCHITECTURE.md`、`src/memory.rs`、`src/gpu.rs`、`src/display.rs`、`src/main.rs`
 
@@ -85,12 +85,13 @@
 ## 8. 变更记录 / 实现状态
 - 2026-12-06 初稿：由交互问答逐项确认形成（位域取向、映射、像素、GUI、刷新、窗口行为、规格位置）。逐写即刷新方案。
 - 2026-12-06 用户批准规格并说「写吧」→ 进入实现；实现期 GUI 选型改为 Win32 FFI + GDI（零 crate 依赖，已获批准）。实现见 `src/display.rs`、`src/gpu.rs`、`src/main.rs`。
-- **2026-12-09 v2 控制端口方案**（本次重写）：用户要求"写入屏幕映射区不即时变化；控制端口地址 0x0000；bit0=REFRESH（上升沿，全屏拷贝内存→屏幕）、bit1=CLEAR（上升沿，立即黑屏且不清内存）；两位同时置位先清后刷；写照常入内存；其余位忽略"。替换 2026-12-06 的"每写即刷新"设计；实现待改，本规格先行。
-- **尚未完成**：v2 重写对应的实现与单测（`src/display.rs` / `src/gpu.rs` / `src/main.rs`）；GUI 实机冒烟验证（需要一个写显存区 + 写 `0x0000` 的演示程序）。
-- **尚未提交**：截至 2026-12-09，显示屏相关改动尚未 git commit，待用户说「提交」。
+- **2026-12-09 v2 控制端口方案**（本次重写）：用户要求"写入屏幕映射区不即时变化；控制端口地址 0x0000；bit0=REFRESH（上升沿，全屏拷贝内存→屏幕）、bit1=CLEAR（上升沿，立即黑屏且不清内存）；两位同时置位先清后刷；写照常入内存；其余位忽略"。替换 2026-12-06 的"每写即刷新"设计；规格先行。
+- **2026-12-09 实现落地（commit 01f283b，已推送）**：`src/display.rs` 重写（`refresh_from_memory`/`clear_black`/`control_write` + 单测）、`src/gpu.rs`（`with_memory` 不再预同步；写提交点检测半字 `0x0000`，含 `0xFFFF` 高半字回绕、be=0b11 拆两半字处理）、`src/main.rs`（`pump_and_present` 仅 dirty 重绘；每 256 周期泵一次窗口消息）。`cargo check` 通过；真机行为验证由用户执行。CHANGELOG（docs/CHANGELOG.md 2026-12-09/10 条目）已记。
+- **2026-12-10 追加**：run 模式默认安静（结束打印一行状态摘要，`--trace` 恢复逐周期三表）；模拟结束后窗口保留最后画面，终端按回车退出（可关窗）。
+- **2026-12-10 待验证**：GUI 实机冒烟——render3d 会话的 spin 演示（`render3d/kernels/spin.asm`，未入库/待编译器会话结论）；验证点：REFRESH 上升沿首帧、be=0b11 写 0x0000 边沿检测、关窗即退出、帧率正常。
 
 ## 9. 待办（实现后）
 - GUI 冒烟：用 assembler 编一个程序：先写显存图案 → 写 `0x0000=1` 触发 REFRESH → `gpu run` 确认：初始黑、写显存不动、REFRESH 后显示、CLEAR 后黑、再 REFRESH 恢复。
-- 演示程序可例示 `addr=0x8000|(x<<7)|y` 填充整屏或绘制图案。
+- 演示程序可例示 `addr=0x8000|(x<<7)|y` 填充整屏或绘制图案（render3d 会话的 spin 内核即此用途）。
 - 发布包可用性：Windows 目标带系统 GDI，无需随包分发额外 DLL。
-- 同步 `docs/ARCHITECTURE.md`、根 `README.md`、`docs/PROJECT_STATUS.md`、`docs/CHANGELOG.md` 中的显示屏描述。
+- ~~同步 `docs/ARCHITECTURE.md`、根 `README.md`、`docs/PROJECT_STATUS.md`、`docs/CHANGELOG.md` 中的显示屏描述~~（2026-12-09/10 已同步）。
