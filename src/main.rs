@@ -395,7 +395,7 @@ fn print_help() {
          非交互环境（stdin 非 TTY / 管道 / 重定向）下不再阻塞：读一行有则用之，否则默认 1；\n\
          也可用 --cfg-base <HEX>（或 --cfg-base=<HEX>）直接指定，完全跳过询问。\n\
          run/step 都是整机运行（调度器 + 4 warp + 全局内存 + SYNC）。启动时先载入程序镜像，\n\
-         再询问 kernel 表基址（16 进制，空=1（地址 0 保留给控制端口），范围 0..65535），回车即产生一次 start 上升沿。\n\
+         再询问 kernel 表基址（16 进制，空=1（地址 0 保留给控制端口），范围 0..65535），回车即产生一次 start 上升沿。启动列表固定从 0x0001 起，含 .DATA 的镜像也恒成立（默认即可）。\n\
          step 模式下每走一周期会提示：s/空行=下一周期，m=以 .hex 镜像格式打印当前内存，q/EOF=退出；\n\
          停机（HLT/DONE）后自动结束。[周期数] 为单步上限（缺省不限）；run 的[最大周期]缺省 1000000。\n\n\
          程序文件：\n\
@@ -599,12 +599,12 @@ fn parse_addr(t: &str, what: &str) -> Result<u16, String> {
 }
 
 /// 读取 kernel 表基址（16 进制、空=默认 1、范围 0..65535）。
-/// 默认 1：地址 0 保留给控制端口（屏幕等设备控制映射），汇编器从地址 1 起排布。
+/// 默认 1：地址 0 保留给控制端口（屏幕等设备控制映射）；启动列表固定从 0x0001 起（裁决 (b)，2026-12-10），含 .DATA 的镜像也恒成立。
 /// TTY：交互式询问；非 TTY（管道/重定向/无控制台）：读一行有则用之，否则默认 1，绝不阻塞。
 /// 显式输入 0 仍被接受（兼容旧镜像）。
 fn prompt_kernel_base() -> Result<u16, String> {
     if io::stdin().is_terminal() {
-        print!("Enter kernel 表基址 (16 进制, default 1): ");
+        print!("Enter kernel 表基址 (16 进制; default 1): ");
         io::stdout().flush().map_err(|e| e.to_string())?;
     }
     let mut line = String::new();
