@@ -10,7 +10,7 @@
     python assembler.py <输入.asm> <输出.hex>
 
 功能：预处理（去注释 / #include 展开）、宏系统（.DEFINE / .define / .macro）、
-解析、内存布局（每 kernel 6 半字启动列表区 + 局部静态区 + 指令区）、
+解析、内存布局（地址 1 起：各 kernel 启动列表依次排列（共 N×6 半字），随后全局数据区，再每 kernel 局部静态区 + 指令区）、
 单条指令 24bit 编码、.hex 文本输出、编译成功时向 stdout 打印四段诊断报告。
 """
 
@@ -734,6 +734,7 @@ class Expander:
         self.stack = []             # 精确宏名（环检测）
         self.known_labels = set()
         self.instance_counters = {}
+        self._local_label_cache = {}  # macro name -> 该宏体内的局部标签集合
 
     # ---- 查找 ----
     def find_macro(self, name):
@@ -859,19 +860,32 @@ class Expander:
             text = sl.text
             for p, a in zip(m.params, args):
                 text = text.replace("\\(" + p + ")", a)
-            text = self.uniquify_labels(text, m.name, inst)
+            text = self.uniquify_labels(text, m, inst)
             self.expand_line(SourceLine(sl.file, sl.line, text), depth + 1)
 
-    def uniquify_labels(self, text, mname, inst):
-        labs = extract_label_defs(text)
-        if not labs or inst is None:
+    def macro_local_labels(self, m):
+        """该宏体内需要按实例唯一化的局部标签集合（静态分配标签除外）。
+
+        必须对宏体所有行统一重命名：定义行出现的标签与其他行对它的引用必须
+        一致替换，否则引用残留原名（Python 版曾因此把 `BRAF EDGE_DONE 1`
+        当成数字解析失败：'非法数字: EDGE'）。"""
+        cached = self._local_label_cache.get(m.name)
+        if cached is not None:
+            return cached
+        labs = set()
+        for sl in m.body:
+            for lab in extract_label_defs(sl.text):
+                if (m.name, lab) in self.local_labels:
+                    labs.add(lab)
+        self._local_label_cache[m.name] = labs
+        return labs
+
+    def uniquify_labels(self, text, m, inst):
+        if inst is None:
             return text
         result = text
-        for lab in labs:
-            if (mname, lab) not in self.local_labels:
-                continue
-            new = "{}__{}".format(lab, inst)
-            result = word_replace(result, lab, new)
+        for lab in self.macro_local_labels(m):
+            result = word_replace(result, lab, "{}__{}".format(lab, inst))
         return result
 
     def subst(self, text, stack):
@@ -1225,7 +1239,16 @@ def layout(prog):
     # 地址 0 保留（填 0 占位，其他设备的控制映射），镜像内容从地址 1 开始
     addr = [1]
 
-    # 1) 全局数据区
+    # 1) 所有 kernel 的启动列表区依次排在地址 1 起（每个固定 6 半字）——cfg-base 恒为 1
+    launch_bases = []
+    for kernel in prog.kernels:
+        launch_base = addr[0]
+        addr[0] += 6
+        if addr[0] > 0x10000:
+            raise at(kernel.line, "启动列表区超出半字地址空间 (65536)")
+        launch_bases.append(launch_base)
+
+    # 2) 全局数据区
     for item in prog.data:
         insert_data(symbols, addr, item)
 
@@ -1234,18 +1257,13 @@ def layout(prog):
     kernel_bases = []
 
     for ki, kernel in enumerate(prog.kernels):
-        # 2a) 启动列表区：固定 6 半字
-        launch_base = addr[0]
-        addr[0] += 6
-        if addr[0] > 0x10000:
-            raise at(kernel.line, "启动列表区超出半字地址空间 (65536)")
-        # 2b) kernel 局部静态区
+        # 3a) kernel 局部静态区
         local = {}
         for item in kernel.data:
             insert_data(local, addr, item)
         code_start = addr[0] & 0xFFFF
-        kernel_bases.append((launch_base & 0xFFFF, code_start))
-        # 2c) kernel 指令区
+        kernel_bases.append((launch_bases[ki] & 0xFFFF, code_start))
+        # 3b) kernel 指令区
         for si, instr in enumerate(kernel.instrs):
             if instr.label is not None:
                 if addr[0] > 0xFFFF:
@@ -1258,7 +1276,7 @@ def layout(prog):
                 raise at(instr.line, "指令区超出半字地址空间")
         kernel_locals.append(local)
 
-    # 3) 解析别名：裸标签（无宿主项）指向别名主标签，同地址。
+    # 4) 解析别名：裸标签（无宿主项）指向别名主标签，同地址。
     #    主标签在全局表 → 别名也进全局表；主标签在某 kernel 局部表 → 别名进同一局部表。
     for alias, target in prog.aliases:
         if target in symbols:
@@ -1845,12 +1863,6 @@ def compile_source(source, base_dir):
     regions = [Region("保留区（地址 0，其他设备控制映射）", 0, 1)]
     launch_lists = []
 
-    # 全局数据区
-    start = len(words)
-    for item in program.data:
-        push_data(words, item)
-    regions.append(Region("全局数据区 (.DATA)", start, len(words)))
-
     # 校验带 .CONFIG 的 kernel
     for kernel in program.kernels:
         cfg = kernel.config
@@ -1869,7 +1881,7 @@ def compile_source(source, base_dir):
         if cfg.next_kernel is not None:
             kernel_index(program, cfg.next_kernel)
 
-    # 逐 kernel：启动列表区（固定 6 半字）→ 局部静态区 → 指令区
+    # 启动列表区：所有 kernel 的 6 半字依次排在地址 1 起（cfg-base 恒为 1）
     for ki, kernel in enumerate(program.kernels):
         _launch_base, code_start = kernel_bases[ki]
         start = len(words)
@@ -1897,6 +1909,14 @@ def compile_source(source, base_dir):
         regions.append(Region("kernel{} 启动列表区:{}".format(ki, kernel.name),
                               start, len(words)))
 
+    # 全局数据区
+    start = len(words)
+    for item in program.data:
+        push_data(words, item)
+    regions.append(Region("全局数据区 (.DATA)", start, len(words)))
+
+    # 逐 kernel：局部静态区 → 指令区
+    for ki, kernel in enumerate(program.kernels):
         # kernel 局部静态区
         start = len(words)
         for item in kernel.data:

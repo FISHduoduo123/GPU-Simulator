@@ -2678,7 +2678,8 @@ pub struct InstrAddr {
 /// - 逐条指令的地址/标签元数据
 ///
 /// 内存映像顺序（半字寻址，一个地址 = 一个 16bit 半字）：
-/// 全局 `.DATA` 区 → kernel0 局部静态区 → kernel0 指令 → kernel1 局部静态区 → …
+/// 地址 0 保留（填 0）→ 所有 kernel 的启动列表区依次排在地址 1 起（每个 6 半字，cfg-base 恒为 1）
+/// → 全局 `.DATA` 区 → kernel0 局部静态区 → kernel0 指令 → kernel1 局部静态区 → …
 /// 每条指令占 2 个半字地址（PC 步长 +2）。
 #[allow(clippy::type_complexity)]
 pub fn layout(
@@ -2693,17 +2694,9 @@ pub fn layout(
     // 地址 0 保留（填 0 占位，其他设备的控制映射），镜像内容从地址 1 开始
     let mut addr: u32 = 1;
 
-    // 1) 全局数据区（`prog.data`）→ 全局符号表
-    for item in &prog.data {
-        insert_data(&mut symbols, &mut addr, item)?;
-    }
-
-    // 2) 各 kernel：先启动列表区（固定 6 半字），再局部静态区，再指令区
-    let mut instr_addrs: Vec<InstrAddr> = Vec::new();
-    let mut kernel_locals: Vec<HashMap<String, u16>> = Vec::new();
-    let mut kernel_bases: Vec<(u16, u16)> = Vec::new();
-    for (ki, kernel) in prog.kernels.iter().enumerate() {
-        // 2a) 启动列表区：固定 6 半字；标签不入符号表
+    // 1) 所有 kernel 的启动列表区依次排在地址 1 起（每个固定 6 半字）——cfg-base 恒为 1
+    let mut launch_bases: Vec<u16> = Vec::with_capacity(prog.kernels.len());
+    for kernel in prog.kernels.iter() {
         let launch_base = addr as u16;
         addr = addr
             .checked_add(6)
@@ -2714,14 +2707,27 @@ pub fn layout(
                 "启动列表区超出半字地址空间 (65536)",
             ));
         }
-        // 2b) kernel 局部静态区 → 局部符号表
+        launch_bases.push(launch_base);
+    }
+
+    // 2) 全局数据区（`prog.data`）→ 全局符号表
+    for item in &prog.data {
+        insert_data(&mut symbols, &mut addr, item)?;
+    }
+
+    // 3) 各 kernel：先局部静态区，再指令区
+    let mut instr_addrs: Vec<InstrAddr> = Vec::new();
+    let mut kernel_locals: Vec<HashMap<String, u16>> = Vec::new();
+    let mut kernel_bases: Vec<(u16, u16)> = Vec::new();
+    for (ki, kernel) in prog.kernels.iter().enumerate() {
+        // 3a) kernel 局部静态区 → 局部符号表
         let mut local: HashMap<String, u16> = HashMap::new();
         for item in &kernel.data {
             insert_data(&mut local, &mut addr, item)?;
         }
         let code_start = addr as u16;
-        kernel_bases.push((launch_base, code_start));
-        // 2c) kernel 指令区（每条指令占 2 个半字地址），指令标签入全局表
+        kernel_bases.push((launch_bases[ki], code_start));
+        // 3b) kernel 指令区（每条指令占 2 个半字地址），指令标签入全局表
         for (si, instr) in kernel.instrs.iter().enumerate() {
             if let Some(label) = &instr.label {
                 if addr > 0xFFFF {
@@ -2859,10 +2865,10 @@ mod tests_layout {
     fn addr_calc_halfword() {
         let p = half_prog();
         let (sym, _ks, ia, _kb) = layout(&p).unwrap();
-        // 半字寻址：地址 0 保留；.half 4 值(1..4)；.space 8 个(5..12)；
-        // kernel 启动列表 6 个(13..18)；指令区 @19
-        assert_eq!(sym["mat_A"], 1);
-        assert_eq!(sym["mat_C"], 5);
+        // 半字寻址：地址 0 保留；kernel 启动列表 6 个(1..6)；
+        // .half 4 值(7..10)；.space 8 个(11..18)；指令区 @19
+        assert_eq!(sym["mat_A"], 7);
+        assert_eq!(sym["mat_C"], 11);
         assert_eq!(sym["loop"], 19);
         assert_eq!(ia[0].addr, 19);
         assert_eq!(ia[1].addr, 21); // 每条指令占 2 个半字地址
@@ -2902,9 +2908,9 @@ mod tests_layout {
             }],
         };
         let (sym, ks, ia, _kb) = layout(&p).unwrap();
-        // 地址 0 保留；g @1..2；kernel 启动列表 6 个 @3..8；
+        // 地址 0 保留；kernel 启动列表 6 个 @1..6；g @7..8；
         // 局部静态区 loc@9 (4 半字)、loc2@13 (2 半字) 入局部表；指令 @15
-        assert_eq!(sym["g"], 1);
+        assert_eq!(sym["g"], 7);
         assert_eq!(ks[0]["loc"], 9);
         assert_eq!(ks[0]["loc2"], 13);
         assert_eq!(sym["start"], 15);
@@ -3470,14 +3476,6 @@ pub fn compile(source: &str, base_dir: &Path) -> Result<Artifact> {
     let mut launch_lists: Vec<LaunchList> = Vec::new();
     let mut addr: usize = 1;
 
-    // 全局数据区
-    let mut start = addr;
-    for item in &program.data {
-        push_data(&mut words, item)?;
-    }
-    addr = words.len();
-    regions.push(Region::new("全局数据区 (.DATA)", start as u32, addr as u32));
-
     // 校验所有带 .CONFIG 的 kernel 配置齐全，构造 next_kernel 解析辅助（名字→kernel 下标）
     fn kernel_index(program: &Program, name: &str) -> Result<usize> {
         program
@@ -3534,11 +3532,11 @@ pub fn compile(source: &str, base_dir: &Path) -> Result<Artifact> {
         }
     }
 
-    // 逐 kernel：启动列表区（固定 6 半字）→ 局部静态区 → 指令区
+    // 启动列表区：所有 kernel 的 6 半字依次排在地址 1 起（cfg-base 恒为 1）
     for (ki, kernel) in program.kernels.iter().enumerate() {
-        let (_launch_base, code_start) = kernel_bases[ki];
-        // 启动列表区（6 半字）
-        start = addr;
+        let (launch_base, code_start) = kernel_bases[ki];
+        debug_assert_eq!(words.len() as u32, launch_base as u32);
+        let start = words.len();
         let cfg = kernel.config.as_ref();
         let next = match &cfg.and_then(|c| c.next_kernel.as_ref()) {
             None => 0, // 不链/未填：0 表示无下一个 kernel
@@ -3578,6 +3576,18 @@ pub fn compile(source: &str, base_dir: &Path) -> Result<Artifact> {
             start as u32,
             addr as u32,
         ));
+    }
+
+    // 全局数据区
+    let mut start = addr;
+    for item in &program.data {
+        push_data(&mut words, item)?;
+    }
+    addr = words.len();
+    regions.push(Region::new("全局数据区 (.DATA)", start as u32, addr as u32));
+
+    // 逐 kernel：局部静态区 → 指令区
+    for (ki, kernel) in program.kernels.iter().enumerate() {
 
         // kernel 局部静态区
         start = addr;
@@ -3685,24 +3695,24 @@ DONE
 
     #[test]
     fn launch_list_per_kernel() {
-        // 每个 kernel 前固定 6 半字启动列表：
-        //   布局 = 地址 0 保留(1 半字) + 全局数据(4 半字 1..4)
-        //         + k0 启动列表(半字 5..10) + k0 指令(半字 11..14)
-        //         + k1 启动列表(半字 15..20) + k1 指令(半字 21..24)
+        // 启动列表全部排在镜像头：
+        //   布局 = 地址 0 保留(1 半字) + k0 启动列表(半字 1..6) + k1 启动列表(半字 7..12)
+        //         + 全局数据(半字 13..16)
+        //         + k0 指令(半字 17..20) + k1 指令(半字 21..24)
         //   共 25 半字。
         let a = compile(SRC, Path::new(".")).unwrap();
         assert_eq!(a.words.len(), 25, "共 25 半字");
         assert_eq!(a.words[0], 0, "地址 0 保留（填 0）");
-        // k0(mat_add) 启动列表 @5：代码起始=11，next = k1启动列表基址=15
-        let b0 = 5usize;
-        assert_eq!(a.words[b0], 11, "k0 代码起始地址");
-        assert_eq!(a.words[b0 + 1], 15, "k0 next = k1 启动列表基址");
+        // k0(mat_add) 启动列表 @1：代码起始=17，next = k1启动列表基址=7
+        let b0 = 1usize;
+        assert_eq!(a.words[b0], 17, "k0 代码起始地址");
+        assert_eq!(a.words[b0 + 1], 7, "k0 next = k1 启动列表基址");
         assert_eq!(a.words[b0 + 2], 32, "k0 grid_x");
         assert_eq!(a.words[b0 + 3], 16, "k0 grid_y");
         assert_eq!(a.words[b0 + 4], 3, "k0 block_x = 32/8 - 1");
         assert_eq!(a.words[b0 + 5], 3, "k0 block_y = 16/4 - 1");
-        // k1(mat_scale) 启动列表 @15：代码起始=21，next=0（链尾）
-        let b1 = 15usize;
+        // k1(mat_scale) 启动列表 @7：代码起始=21，next=0（链尾）
+        let b1 = 7usize;
         assert_eq!(a.words[b1], 21, "k1 代码起始地址");
         assert_eq!(a.words[b1 + 1], 0, "k1 next = 链尾");
         assert_eq!(a.words[b1 + 2], 8, "k1 grid_x");
@@ -3718,12 +3728,12 @@ DONE
     #[test]
     fn unconfigured_kernel_still_gets_list() {
         // 无 .CONFIG 的 kernel 也固定占 6 半字启动列表：
-        //   地址 0 保留(1 半字)；全局 x 1 半字(1)；k 启动列表(2..7)；k 指令 DONE(8..9)；共 10 半字。
+        //   地址 0 保留(1 半字)；k 启动列表(1..6)；全局 x 1 半字(7)；k 指令 DONE(8..9)；共 10 半字。
         let src = ".DATA\nx: .half 1\n.kernel k :\nDONE\n";
         let a = compile(src, Path::new(".")).unwrap();
         assert_eq!(a.words.len(), 10, "共 10 半字");
         assert_eq!(a.words[0], 0, "地址 0 保留（填 0）");
-        let b = 2usize;
+        let b = 1usize;
         assert_eq!(a.words[b], 8, "代码起始地址");
         assert_eq!(a.words[b + 1], 0, "next = 链尾");
         assert_eq!(a.words[b + 2], 0, "grid_x 未配置");
