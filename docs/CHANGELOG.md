@@ -87,3 +87,4 @@
 - 2026-12-10：**cfg-base 裁决（b）文档收尾**——README.md、packaging/README.md、render3d/README.md、render3d/DISPLAY_PORT.md、docs/gpu/scheduler_spec.md（§1/§2.1/§4）、src/main.rs 中残留的（a）口径改为（b）（启动列表固定 0x0001，恒成立，不再区分有无 .DATA）；`cargo check` ✅。历史条目（裁决（a）、scheduler_spec 2026-12-02 紧贴 kernel 记载）保留作历史。
 - 2026-12-11：**修复显示屏 REFRESH 拷图未转置**——显存地址是列优先 `addr=0x8000|(x<<7)|y`，而帧缓冲是行主序、位图按线性顺序铺；`Framebuffer::refresh_from_memory` 原先按内存线性顺序直拷，横线（x 变 y 定，地址步长 128）会在屏上摊成跨行斜虚线（表现为线「断断续续」）。改为逐点按 `x=(off>>7)&0xFF, y=off&0x7F` 转置到 `px[y*FB_W+x]`；`src/display.rs` 单测同步更新；`docs/display_spec.md` §4 bit0 文案补「按 §2 映射逐点转置」；`cargo check` ✅。
 - 2026-12-11：**bresenham 示例补画终点像素**——循环是「先画本点、再步进、后判终点」，步进到终点立刻 DONEF 会漏画终点那一拍（四角缺 1 像素、折角开口）。在终点判定前再落一次当前点，折角补齐；非终点拍重复写同色无害。`assembler/examples/bresenham.asm` 同步注释。
+- 2026-12-11：**新增硬性规则 8**（用户裁定）——排查问题时把怀疑的每个地方整理成问题问用户，用户确认后再动手；不凭猜测直接改。同步更新 docs/ARCHITECTURE.md §10 硬性规则速览。
