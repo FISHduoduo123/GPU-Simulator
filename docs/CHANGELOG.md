@@ -88,3 +88,4 @@
 - 2026-12-11：**修复显示屏 REFRESH 拷图未转置**——显存地址是列优先 `addr=0x8000|(x<<7)|y`，而帧缓冲是行主序、位图按线性顺序铺；`Framebuffer::refresh_from_memory` 原先按内存线性顺序直拷，横线（x 变 y 定，地址步长 128）会在屏上摊成跨行斜虚线（表现为线「断断续续」）。改为逐点按 `x=(off>>7)&0xFF, y=off&0x7F` 转置到 `px[y*FB_W+x]`；`src/display.rs` 单测同步更新；`docs/display_spec.md` §4 bit0 文案补「按 §2 映射逐点转置」；`cargo check` ✅。
 - 2026-12-11：**bresenham 示例补画终点像素**——循环是「先画本点、再步进、后判终点」，步进到终点立刻 DONEF 会漏画终点那一拍（四角缺 1 像素、折角开口）。在终点判定前再落一次当前点，折角补齐；非终点拍重复写同色无害。`assembler/examples/bresenham.asm` 同步注释。
 - 2026-12-11：**新增硬性规则 8**（用户裁定）——排查问题时把怀疑的每个地方整理成问题问用户，用户确认后再动手；不凭猜测直接改。同步更新 docs/ARCHITECTURE.md §10 硬性规则速览。
+- 2026-12-11：**新增硬性规则 9**（用户裁定）——调用压缩类工具（compress / decompress / search_context / acp_status）前先按工具 schema 核对参数（先 acp_status 确认有效区间 / block ID），连续失败 2 次即停下向用户核对，禁止盲目重试陷入死循环。同步更新 docs/ARCHITECTURE.md §10 硬性规则速览。
