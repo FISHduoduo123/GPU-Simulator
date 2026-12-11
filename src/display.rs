@@ -4,7 +4,7 @@
 //! - 256×128 画面，每像素 16bit RGB565，映射到统一内存 `0x8000–0xFFFF`；
 //! - 地址 → 像素：`addr = 0x8000 | (x<<7) | y`，x=`addr[14:7]`（列，0–255）、y=`addr[6:0]`（行，0–127）；
 //! - **写显存不改变屏幕**；屏幕只由半字 `0x0000` 控制端口的上升沿事件改变：
-//!   - bit0 (REFRESH) 上升沿 → 从内存全量拷贝 `0x8000–0xFFFF` → 帧缓冲（置 dirty）；
+//!   - bit0 (REFRESH) 上升沿 → 按地址映射转置拷贝内存 `0x8000–0xFFFF` → 帧缓冲（置 dirty）；
 //!   - bit1 (CLEAR)   上升沿 → 帧缓冲直接置黑（内存内容不动）；
 //!   - 两位同时 0→1：先 CLEAR 再 REFRESH（最终 = 内存内容）；
 //! - 上电/重置为黑屏（`new()` 置 dirty，开窗后首次提交一次）。
@@ -103,11 +103,17 @@ impl Framebuffer {
         out.extend(self.px.iter().map(|&v| rgb565_to_bgra32(v)));
     }
 
-    /// 全量从内存刷新：把 0x8000–0xFFFF 拷入帧缓冲（REFRESH 用），置 dirty。
+    /// 全量从内存刷新：按显存地址映射把 0x8000–0xFFFF 拷入帧缓冲（REFRESH 用），置 dirty。
+    ///
+    /// 显存地址是**列优先**的（`addr = 0x8000 | (x<<7) | y`，x=addr[14:7]、y=addr[6:0]），
+    /// 而 `px` 是行主序 `y*FB_W + x`、`fill_bgra32` 按线性顺序铺位图；这里必须逐点转置，
+    /// 否则横线（x 变 y 定，地址步长 128）会被摊成跨行的斜虚线。
     pub fn refresh_from_memory(&mut self, read: impl Fn(u32) -> u16) {
         let base = FB_BASE as u32;
         for off in 0..FB_PIXELS {
-            self.px[off] = read(base + off as u32);
+            let x = (off >> 7) & 0xFF;
+            let y = off & 0x7F;
+            self.px[y * FB_W + x] = read(base + off as u32);
         }
         self.dirty = true;
     }
@@ -194,7 +200,9 @@ mod tests {
         let mut fb = Framebuffer::new();
         let _ = fb.take_dirty(); // 初始 dirty 取走
         fb.refresh_from_memory(mem);
-        assert_eq!(fb.get(1, 0), FB_BASE + 1);
+        // 地址是列优先：off=1 → x=0,y=1；地址 0x8080 → x=1,y=0
+        assert_eq!(fb.get(0, 1), FB_BASE + 1);
+        assert_eq!(fb.get(1, 0), FB_BASE + 0x80);
         assert_eq!(fb.get(255, 127), 0xFFFF);
         assert!(fb.take_dirty());
     }
