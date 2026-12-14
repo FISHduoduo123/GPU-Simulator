@@ -92,8 +92,8 @@ VT : .half 0.0, 52.0, 0.0, -56.0, -36.0, 40.0, 52.0, -44.0, 28.0, 18.0, -12.0, -
 
 .kernel tetra :
 .CONFIG
-grid_x = 2
-grid_y = 2
+grid_x = 4
+grid_y = 4
 warp_thread_x = 2
 warp_thread_y = 2
 

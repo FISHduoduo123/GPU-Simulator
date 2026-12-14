@@ -1,0 +1,256 @@
+// render3d / kernels/tri.asm —— 最小 2D 三角 Gouraud 光栅化测试
+// v0(32,110)=红  v1=(224,110)=绿  v2=(128,16)=蓝
+// 每行：左右两端颜色沿各自边按 t=(row-yStart)*invDy 插值（fp16）；行内 t 累加 1/span，c = cL + (cR-cL)*t
+// 寄存器：r0=0 r2=32常 r4=yB r6=yC r8=row | r13=addr r14=addrEnd r12=t r15=invSpan
+//          r7=cLr r9=cLg r10=cLb r1=dcR r3=dcG r5=dcB r11=pack_acc r2-ish…
+// SCX: [0]xfAB [1]xfBC [2]xfAC [3]stepAB [4]stepBC [5]stepAC
+// SIDX: [0]ciA*3 [1]ciB*3 [2]ciC*3 ; SDY: [0]invDyAB [1]invDyAC [2]invDyBC (fp16)
+// 运行：gpu run tri.hex 100000
+
+.DEFINE
+.define F2I 8
+
+.kernel tri :
+.CONFIG
+grid_x = 4
+grid_y = 4
+warp_thread_x = 2
+warp_thread_y = 2
+
+VCOL:   .half 31.0, 0.0, 0.0   // v0 红
+        .half 0.0, 63.0, 0.0   // v1 绿
+        .half 0.0, 0.0, 31.0   // v2 蓝
+SCX:    .space 6
+SYA:    .half 0
+SYC:    .half 0
+SIDX:   .space 3
+SDY:    .space 3
+
+    LDI r0 0
+    MOV r13 1
+    LDI r14 0xFF
+    AND r1 r13 r14
+    LDI r14 8
+    SHR r2 r13 r14
+    MOV r3 3
+    MOV r4 4
+    LDI r14 1
+    SHL r1 r1 r14
+    LDI r14 2
+    SHL r3 r3 r14
+    LDI r14 3
+    SHL r4 r4 r14
+    ADD r5 r2 r1
+    ADD r5 r5 r3
+    ADD r5 r5 r4
+    LDI r6 0x8000
+    ADD r6 r6 r5
+    LDI r7 0
+    LDI r8 2048
+CLEAR_LOOP:
+    STR r0 r6 r0
+    LDI r15 16
+    ADD r6 r6 r15
+    LDI r15 1
+    ADD r7 r7 r15
+    SUB r9 r7 r8
+    BRAF CLEAR_DONE 0
+    BRA CLEAR_LOOP 0
+CLEAR_DONE:
+    SYNC
+
+    // ---- 顶点（未排序）v0=(32,110) v1=(224,110) v2=(128,16) ----
+    LDI r1 32
+    LDI r2 110
+    LDI r3 224
+    LDI r4 110
+    LDI r5 128
+    LDI r6 16
+    LDI r11 0
+    LDI r12 1
+    LDI r13 2
+
+    // ---- 排序（x,y,ci 一起交换）----
+    SUB r14 r2 r4
+    BRAF FS01 3
+    BRA FS01_D 0
+FS01:
+    MOV r15 r1
+    MOV r1 r3
+    MOV r3 r15
+    MOV r15 r2
+    MOV r2 r4
+    MOV r4 r15
+    MOV r15 r11
+    MOV r11 r12
+    MOV r12 r15
+FS01_D:
+    SUB r14 r4 r6
+    BRAF FS12 3
+    BRA FS12_D 0
+FS12:
+    MOV r15 r3
+    MOV r3 r5
+    MOV r5 r15
+    MOV r15 r4
+    MOV r4 r6
+    MOV r6 r15
+    MOV r15 r12
+    MOV r12 r13
+    MOV r13 r15
+FS12_D:
+    SUB r14 r2 r4
+    BRAF FS01B 3
+    BRA FS01B_D 0
+FS01B:
+    MOV r15 r1
+    MOV r1 r3
+    MOV r3 r15
+    MOV r15 r2
+    MOV r2 r4
+    MOV r4 r15
+    MOV r15 r11
+    MOV r11 r12
+    MOV r12 r15
+FS01B_D:
+    // 存 yA,yC, 色索引×3
+    LDI r14 SYA
+    STR r2 r14 r0
+    LDI r14 SYC
+    STR r6 r14 r0
+    LDI r15 3
+    MUL r11 r11 r15
+    MUL r12 r12 r15
+    MUL r13 r13 r15
+    LDI r14 SIDX
+    LDI r15 0
+    STR r11 r14 r15
+    LDI r15 1
+    STR r12 r14 r15
+    LDI r15 2
+    STR r13 r14 r15
+
+    // ---- 预计算 inv_dy + xf/step（fp16）----
+    SUB r14 r4 r2
+    HCVT r14 r14 7
+    HRECIP r14 r14 r0
+    LDI r15 SDY
+    STR r14 r15 r0          // SDY[0]=invDyAB
+    SUB r15 r3 r1
+    HCVT r15 r15 7
+    HFMA r9 r15 r14 r0      // stepAB
+    HCVT r10 r1 7           // xfAB = xA
+    LDI r14 SCX
+    LDI r15 0
+    STR r10 r14 r15         // SCX[0]
+    LDI r15 3
+    STR r9 r14 r15          // SCX[3]=stepAB
+    SUB r14 r6 r4
+    HCVT r14 r14 7
+    HRECIP r14 r14 r0
+    LDI r15 SDY
+    LDI r15 2
+    STR r14 r15 r0          // SDY[2]=invDyBC
+    SUB r15 r5 r3
+    HCVT r15 r15 7
+    HFMA r14 r15 r14 r0     // stepBC
+    HCVT r10 r3 7           // xfBC = xB
+    LDI r15 SCX
+    LDI r15 4
+    STR r14 r15 r0          // SCX[4]=stepBC
+    LDI r14 SCX
+    LDI r15 1
+    STR r10 r14 r15         // SCX[1]=xfBC
+    SUB r14 r6 r2
+    HCVT r14 r14 7
+    HRECIP r14 r14 r0
+    LDI r15 SDY
+    LDI r15 1
+    STR r14 r15 r0          // SDY[1]=invDyAC
+    SUB r15 r5 r1
+    HCVT r15 r15 7
+    HFMA r9 r15 r14 r0      // stepAC
+    HCVT r10 r1 7           // xfAC = xA
+    LDI r14 SCX
+    LDI r15 2
+    STR r10 r14 r15         // SCX[2]=xfAC
+    LDI r15 5
+    STR r9 r14 r15          // SCX[5]=stepAC
+
+    MOV r8 r2              // row = yA
+ROW:
+    LDI r15 SCX
+    LDR r9 r15 r0          // xfAB
+    LDI r15 SCX
+    LDI r14 1
+    LDR r10 r15 r14        // xfBC
+    LDI r15 SCX
+    LDI r14 2
+    LDR r11 r15 r14        // xfAC
+    LDI r15 SCX
+    LDI r14 3
+    LDR r1 r15 r14         // stepAB
+    LDI r15 SCX
+    LDI r14 5
+    LDR r3 r15 r14         // stepAC
+    LDI r15 SCX
+    LDI r14 4
+    LDR r5 r15 r14         // stepBC
+    SUB r15 r6 r8          // yC - row
+    BRAF ROW_DONE 0        // EQ → 结束
+    // ---- 选左边 ----
+    SUB r15 r8 r4          // row - yB
+    BRAF USE_AB 2          // LT → AB
+    MOV r13 r10            // xiL ← xfBC
+    BRA XL_DONE 0
+USE_AB:
+    MOV r13 r9             // xiL ← xfAB
+XL_DONE:
+    HCVT r13 r13 8         // xiL = int(xfL)
+    HCVT r14 r11 8         // xiR = int(xfAC)
+    SUB r15 r13 r14
+    BRAF ORDERED 2
+    MOV r15 r13
+    MOV r13 r14
+    MOV r14 r15
+ORDERED:
+    // ---- span / invSpan ----
+    SUB r15 r14 r13
+    BRAF SPAN_ZERO 0
+    HCVT r15 r15 7         // fp16(span)
+    HRECIP r15 r15 r0      // invSpan
+    BRA SPAN_OK 0
+SPAN_ZERO:
+    LDI r15 0              // invSpan=0 → t 恒 0
+SPAN_OK:
+    // 颜色计算将在这里构建：cL / cR
+    // 暂存：xiL=r13, xiR=r14, row=r8
+    // === 临时：整面填绿（占位，后续替换）===
+    LDI r7 0x07E0
+    LDI r15 7
+    SHL r13 r13 r15        // xiL<<7
+    SHL r14 r14 r15
+    LDI r15 0x8000
+    OR  r13 r13 r15
+    OR  r13 r13 r8
+    OR  r14 r14 r15
+    OR  r14 r14 r8
+PX:
+    SUB r15 r14 r13
+    BRAF PX_DONE 2
+    STR r7 r13 r0
+    LDI r15 128
+    ADD r13 r13 r15
+    BRA PX 0
+PX_DONE:
+    LDI r15 1
+    HADD r9 r9 r3
+    HADD r10 r10 r1
+    HADD r11 r11 r5
+    ADD r8 r8 r15
+    BRA ROW 0
+ROW_DONE:
+    SYNC
+    LDI r14 1
+    STR r14 r0 r0
+    DONE

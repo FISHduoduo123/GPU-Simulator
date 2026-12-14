@@ -912,6 +912,9 @@ class Expander:
             return
         if toks[0].startswith("."):
             return
+        # 数据指令（.half/.space）行：参数是表达式/符号，交给 .half 解析期校验
+        if any(t in (".half", ".space") for t in toks):
+            return
         for t in toks[1:]:
             bare = t[:-1] if t.endswith(":") else t
             if not bare:
@@ -1172,17 +1175,62 @@ def scan_label(toks, first):
 
 
 def parse_half_values(s, line):
+    """切分 .half 的 token 列表，不求值；符号表就绪后才由 resolve_half_token 求值。"""
     if s.strip() == "":
         raise at(line, ".half 缺少数值")
     out = []
     for part in s.split(","):
         for tok in part.split():
-            v = eval_num(tok, line)
-            if is_float(v):
-                out.append(f64_to_f16_bits(v, line))
-            else:
-                out.append(v)
+            out.append(tok)
     return out
+
+
+def subst_symbols(tok, symbols, line):
+    """把表达式里的标识符替换为其符号值（数字/运算符原样保留），供 eval_num 求值。
+
+    - 数字 token：连续的 [0-9A-Za-z_.]（覆盖十六进制/小数）原样保留；
+    - 标识符 token：[A-Za-z_][A-Za-z0-9_]*，查符号表替换为十进制数值；
+    - 其余字符（运算符/括号/空白）原样保留。
+    """
+    def is_numchar(c):
+        return c.isascii() and (c.isalnum() or c == '.')
+
+    def is_idchar(c):
+        return c.isascii() and (c.isalnum() or c == '_')
+
+    out = []
+    i, n = 0, len(tok)
+    while i < n:
+        c = tok[i]
+        if c.isascii() and c.isdigit():
+            j = i + 1
+            while j < n and is_numchar(tok[j]):
+                j += 1
+            out.append(tok[i:j])
+            i = j
+        elif c.isascii() and (c.isalpha() or c == '_'):
+            j = i + 1
+            while j < n and is_idchar(tok[j]):
+                j += 1
+            name = tok[i:j]
+            if name in symbols:
+                out.append(str(symbols[name]))
+            else:
+                raise at(line, "未知符号: {}".format(name))
+            i = j
+        else:
+            out.append(c)
+            i += 1
+    return "".join(out)
+
+
+def resolve_half_token(tok, symbols, line):
+    """解析 .half 中的一个 token：可含符号引用与表达式（如 VT、VT+4、V+2*3）。"""
+    subst = subst_symbols(tok, symbols, line)
+    v = eval_num(subst, line)
+    if is_float(v):
+        return f64_to_f16_bits(v, line)
+    return to_u16(v, line)
 
 
 def parse_cfg_u32(s, line):
@@ -1912,22 +1960,22 @@ def compile_source(source, base_dir):
     # 全局数据区
     start = len(words)
     for item in program.data:
-        push_data(words, item)
+        push_data(words, item, symbols)
     regions.append(Region("全局数据区 (.DATA)", start, len(words)))
 
     # 逐 kernel：局部静态区 → 指令区
     for ki, kernel in enumerate(program.kernels):
-        # kernel 局部静态区
-        start = len(words)
-        for item in kernel.data:
-            push_data(words, item)
-        regions.append(Region("kernel{} 局部静态区:{}".format(ki, kernel.name),
-                              start, len(words)))
-
-        # kernel 指令区：全局 + 本 kernel 局部符号
+        # kernel 局部静态区（符号表 = 全局 + 本 kernel 局部，与指令编码一致）
         syms = dict(symbols)
         local = kernel_locals[ki] if ki < len(kernel_locals) else {}
         syms.update(local)
+        start = len(words)
+        for item in kernel.data:
+            push_data(words, item, syms)
+        regions.append(Region("kernel{} 局部静态区:{}".format(ki, kernel.name),
+                              start, len(words)))
+
+        # kernel 指令区：同一合并符号表
         start = len(words)
         for inst in kernel.instrs:
             hi, lo = instr_words(encode_instr(inst, syms))
@@ -1945,10 +1993,10 @@ def compile_source(source, base_dir):
     return Artifact(words, all_symbols, regions, table, expansion, launch_lists)
 
 
-def push_data(words, item):
+def push_data(words, item, symbols):
     if item.kind == DataKind.HALF:
-        for v in item.vals:
-            words.append(to_u16(v, item.line))
+        for tok in item.vals:
+            words.append(resolve_half_token(tok, symbols, item.line))
     else:
         n = item.n
         for _ in range(n):

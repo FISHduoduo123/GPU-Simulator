@@ -1,7 +1,7 @@
 //! GPU 模拟器命令行入口：加载程序镜像，运行到 HLT/DONE 或上限，默认安静运行（仅结束时打印摘要行）；--trace 恢复逐周期三表打印。
 //!
 //! 用法：
-//!   gpu run <程序文件> [最大周期] [--cfg-base HEX] [--trace]
+//!   gpu run <程序文件> [最大周期] [--cfg-base HEX] [--trace] [--fps N]
 //!   --trace：run 模式逐周期打印整机状态（默认安静，仅结束时打印摘要行）
 //!   gpu step <程序文件> [周期数] [--cfg-base HEX] —— 逐周期推进（整机单步）
 //!
@@ -311,9 +311,10 @@ mod win32_display {
         }
 
         /// 处理窗口消息；仅当 `frame` 有新帧（初始化/REFRESH/CLEAR）时才重绘。
-        pub fn pump_and_present(&mut self, frame: &mut Framebuffer) {
+        /// 返回是否有新帧被上屏（dirty 为 true）。
+        pub fn pump_and_present(&mut self, frame: &mut Framebuffer) -> bool {
             if !self.open {
-                return;
+                return false;
             }
             let dirty = frame.take_dirty();
             unsafe {
@@ -328,13 +329,13 @@ mod win32_display {
                 while PeekMessageW(&mut msg, 0, 0, 0, PM_REMOVE) != 0 {
                     if msg.message == WM_QUIT {
                         self.open = false;
-                        return;
+                        return false;
                     }
                     TranslateMessage(&msg);
                     DispatchMessageW(&msg);
                 }
                 if !dirty {
-                    return; // 无新帧：不重绘（画面内容不变）
+                    return false; // 无新帧：不重绘（画面内容不变）
                 }
                 let mut pixels = Vec::with_capacity(256 * 128);
                 frame.fill_bgra32(&mut pixels);
@@ -345,6 +346,7 @@ mod win32_display {
                     ReleaseDC(self.hwnd, hdc);
                 }
             }
+            true
         }
 
         /// 只处理消息（模拟已结束、画面不再变化时用）；`false` = 用户已关窗。
@@ -391,7 +393,7 @@ fn main() -> ExitCode {
 fn print_help() {
     println!(
         "GPU 模拟器命令行\n\n\
-         用法：\n  gpu run <程序文件> [最大周期] [--cfg-base HEX] [--trace]\n  gpu step <程序文件> [周期数] [--cfg-base HEX]\n\n         --trace：run 模式逐周期打印整机三表；默认安静，run 结束时仅打印摘要行。\n\n\
+         用法：\n  gpu run <程序文件> [最大周期] [--cfg-base HEX] [--trace] [--fps N]\n  gpu step <程序文件> [周期数] [--cfg-base HEX]\n\n         --trace：run 模式逐周期打印整机三表；默认安静，run 结束时仅打印摘要行。\n         --fps N：窗口按 N 帧/秒播放（0 = 不限速，默认 15）。每次 REFRESH 上屏后休眠 1000/N 毫秒。\n\n\
          非交互环境（stdin 非 TTY / 管道 / 重定向）下不再阻塞：读一行有则用之，否则默认 1；\n\
          也可用 --cfg-base <HEX>（或 --cfg-base=<HEX>）直接指定，完全跳过询问。\n\
          run/step 都是整机运行（调度器 + 4 warp + 全局内存 + SYNC）。启动时先载入程序镜像，\n\
@@ -436,6 +438,7 @@ fn run_device(args: &[String], step_mode: bool) -> ExitCode {
     // 提取 --cfg-base <HEX>（可选；给了就不再询问 kernel 表基址）
     let mut cfg_base_arg: Option<String> = None;
     let mut trace = false;
+    let mut fps: u32 = 15; // 默认 15 FPS；0 = 不节流
     let mut pos: Vec<&String> = Vec::with_capacity(args.len());
     let mut i = 0;
     while i < args.len() {
@@ -450,6 +453,22 @@ fn run_device(args: &[String], step_mode: bool) -> ExitCode {
         } else if let Some(v) = a.strip_prefix("--cfg-base=") {
             cfg_base_arg = Some(v.to_string());
             i += 1;
+        } else if a == "--fps" {
+            let Some(v) = args.get(i + 1) else {
+                eprintln!("--fps 需要一个帧率参数（0 = 不节流，默认 15）");
+                return ExitCode::FAILURE;
+            };
+            match v.parse::<u32>() {
+                Ok(n) => fps = n,
+                Err(_) => { eprintln!("--fps 需要非负整数，得到：{v}"); return ExitCode::FAILURE; }
+            }
+            i += 2;
+        } else if let Some(v) = a.strip_prefix("--fps=") {
+            match v.parse::<u32>() {
+                Ok(n) => fps = n,
+                Err(_) => { eprintln!("--fps 需要非负整数，得到：{v}"); return ExitCode::FAILURE; }
+            }
+            i += 1;
         } else if a == "--trace" {
             trace = true;
             i += 1;
@@ -458,6 +477,11 @@ fn run_device(args: &[String], step_mode: bool) -> ExitCode {
             i += 1;
         }
     }
+    let frame_delay: Option<std::time::Duration> = if fps == 0 {
+        None
+    } else {
+        Some(std::time::Duration::from_micros(1_000_000 / fps as u64))
+    };
     let Some(path) = pos.first() else {
         eprintln!("缺少程序文件（用法见 gpu --help）");
         return ExitCode::FAILURE;
@@ -492,7 +516,7 @@ fn run_device(args: &[String], step_mode: bool) -> ExitCode {
         win32_display::DisplayWindow::open()
     };
     if let Some(d) = display.as_mut() {
-        d.pump_and_present(&mut g.display); // 初始帧（黑屏）
+        let _ = d.pump_and_present(&mut g.display); // 初始帧（黑屏）
     }
 
     let mut window_closed = false;
@@ -509,7 +533,12 @@ fn run_device(args: &[String], step_mode: bool) -> ExitCode {
             let due = pump_tick >= 256 || g.display.is_dirty();
             if due {
                 pump_tick = 0;
-                d.pump_and_present(&mut g.display);
+                let shown = d.pump_and_present(&mut g.display);
+                if shown {
+                    if let Some(delay) = frame_delay {
+                        std::thread::sleep(delay);
+                    }
+                }
                 if !d.is_open() {
                     println!("[窗口已关闭] 退出（已运行 {} 周期）", out.cycle);
                     window_closed = true;

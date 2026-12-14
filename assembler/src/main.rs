@@ -130,7 +130,7 @@ pub struct DataItem {
 #[derive(Debug, Clone)]
 pub enum DataKind {
     /// `.half v1, v2, …` 每个值 16bit 连续排布。
-    Half(Vec<i64>),
+    Half(Vec<String>),
     /// `.space N` — 保留 N 个 16bit 字，初始化为 0。
     Space(u32),
 }
@@ -1146,6 +1146,10 @@ impl<'a> Expander<'a> {
         // 指令直译为 `.xxx` 伪指令/段声明：`.kernel name :`、`.half …` 等，
         // 名称是 kernel/符号名而非标识符语义，跳过校验。
         if toks[0].starts_with('.') {
+            return Ok(());
+        }
+        // 数据指令（.half/.space）行：参数是表达式/符号，交给 .half 解析期校验（未知符号会在发射阶段报错）。
+        if toks.iter().any(|t| *t == ".half" || *t == ".space") {
             return Ok(());
         }
         for t in toks.iter().skip(1) {
@@ -2411,18 +2415,75 @@ fn scan_label(toks: &[&str], first: &str) -> Option<String> {
 }
 
 /// 解析 `.half v1, v2, …` — 值之间用逗号**或**空格分隔均可，每个为表达式。
-/// 整数按 16bit 原值存储；小数自动转换为 FP16 位模式后存储。
-fn parse_half_values(s: &str, line: usize) -> Result<Vec<i64>> {
+/// 值在汇编后期（符号表就绪后）才求值（见 `resolve_half_token`），因此此处只切分并保留原始 token。
+fn parse_half_values(s: &str, line: usize) -> Result<Vec<String>> {
     if s.trim().is_empty() {
         return Err(AsmError::at(line, ".half 缺少数值"));
     }
-    s.split(',')
-        .flat_map(|part| part.split_whitespace())
-        .map(|tok| match eval_num(tok, line)? {
-            Num::Int(v) => Ok(v),
-            Num::Float(f) => Ok(f64_to_f16_bits(f, line)? as i64),
-        })
-        .collect()
+    let mut out = Vec::new();
+    for part in s.split(',') {
+        for tok in part.split_whitespace() {
+            out.push(tok.to_string());
+        }
+    }
+    Ok(out)
+}
+
+/// 把表达式里的标识符替换为其符号值（数字、运算符原样保留），供 `eval_num` 求值。
+/// - 数字 token：连续的 `[0-9A-Za-z_.]`（覆盖十六进制/小数）原样保留；
+/// - 标识符 token：`[A-Za-z_][A-Za-z0-9_]*`，查符号表替换为十进制数值；
+/// - 其余字符（运算符/括号/空白）原样保留。
+fn subst_symbols(tok: &str, symbols: &HashMap<String, u16>, line: usize) -> Result<Vec<u8>> {
+    let bytes = tok.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(tok.len() + 8);
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        let c = b as char;
+        if c.is_ascii_digit() {
+            let start = i;
+            while i < bytes.len()
+                && ((bytes[i] as char).is_ascii_alphanumeric() || bytes[i] == b'.')
+            {
+                i += 1;
+            }
+            out.extend_from_slice(&bytes[start..i]);
+        } else if c.is_ascii_alphabetic() || c == '_' {
+            let start = i;
+            while i < bytes.len()
+                && ((bytes[i] as char).is_ascii_alphanumeric() || bytes[i] == b'_')
+            {
+                i += 1;
+            }
+            let name = &tok[start..i];
+            match symbols.get(name) {
+                Some(v) => out.extend_from_slice(v.to_string().as_bytes()),
+                None => {
+                    return Err(AsmError::at(line, format!("未知符号: {name}")));
+                }
+            }
+        } else {
+            out.push(b);
+            i += 1;
+        }
+    }
+    Ok(out)
+}
+
+/// 解析 `.half` 的一个 token：可含符号引用与表达式（如 `VT`、`VT+4`、`V+2*3`）。
+/// 仅在符号表就绪后调用（镜像生成阶段）。
+fn resolve_half_token(
+    tok: &str,
+    symbols: &HashMap<String, u16>,
+    line: usize,
+) -> Result<u16> {
+    let subst_bytes = subst_symbols(tok, symbols, line)?;
+    let subst = String::from_utf8(subst_bytes)
+        .map_err(|e| AsmError::at(line, format!("符号替换结果不是合法 UTF-8: {e}")))?;
+    match eval_num(&subst, line)? {
+        Num::Int(v) => to_u16(v, line),
+        Num::Float(f) => Ok(f64_to_f16_bits(f, line)?),
+    }
 }
 
 /// 解析 `.CONFIG` 的数值项（支持表达式），要求落在 16bit 无符号范围。
@@ -2577,7 +2638,11 @@ mod tests_parse {
             panic!("expected Half");
         }
         if let DataKind::Half(v) = &p.data[2].kind {
-            assert_eq!(*v, vec![8, 9, 10]);
+            // 现在存原始 token，值在发射阶段才求值
+            assert_eq!(
+                v.iter().map(String::as_str).collect::<Vec<_>>(),
+                vec!["8", "9", "10"]
+            );
         } else {
             panic!("expected Half");
         }
@@ -2585,14 +2650,35 @@ mod tests_parse {
 
     #[test]
     fn half_values_accept_decimals() {
-        // 小数自动转为 FP16 位模式：1.5 → 0x3E00，-1.5 → 0xBE00，整数保持原值
+        // 小数在发射镜像时再转为 FP16 位模式：1.5 → 0x3E00，-1.5 → 0xBE00，整数保持原值
         let lines = lines_of(vec![".DATA", "a: .half 1, 1.5, -1.5, 0.5"]);
         let p = parse(&lines).unwrap();
-        if let DataKind::Half(v) = &p.data[0].kind {
-            assert_eq!(*v, vec![1, 0x3E00, 0xBE00, 0x3800]);
-        } else {
-            panic!("expected Half");
+        let mut words = Vec::new();
+        let symbols = HashMap::new();
+        for item in &p.data {
+            push_data(&mut words, item, &symbols).unwrap();
         }
+        assert_eq!(words, vec![1, 0x3E00, 0xBE00, 0x3800]);
+    }
+
+    #[test]
+    fn half_resolves_symbols_to_addresses() {
+        // 新特性：.half 支持符号地址与表达式（如 V0、V0+2、V0+4-2）
+        let src = ".DATA\nV0: .half 0x11, 0x22\nFACE: .half V0, V0+2, V0+4\n.kernel k :\n    DONE";
+        let a = compile(src, std::path::Path::new(".")).unwrap();
+        // 布局：addr0 保留 [0]，kernel 启动列表 1..=6，V0 @7..=8，FACE @9..=11，指令 @12
+        assert_eq!(a.words[7], 0x11);
+        assert_eq!(a.words[8], 0x22);
+        assert_eq!(a.words[9], 7,  "FACE[0] = V0 的半字地址");
+        assert_eq!(a.words[10], 9, "FACE[1] = V0+2");
+        assert_eq!(a.words[11], 11, "FACE[2] = V0+4");
+    }
+
+    #[test]
+    fn half_unknown_symbol_errors() {
+        let src = ".DATA\na: .half MISSING_SYM\n.kernel k :\n    DONE";
+        let err = compile(src, std::path::Path::new(".")).unwrap_err();
+        assert!(err.msg.contains("未知符号"), "got: {}", err.msg);
     }
     #[test]
     fn config_section_parsed() {
@@ -2829,7 +2915,7 @@ mod tests_layout {
             data: vec![
                 DataItem {
                     label: Some("mat_A".into()),
-                    kind: DataKind::Half(vec![1, 2, 3, 4]),
+                    kind: DataKind::Half(vec!["1".into(), "2".into(), "3".into(), "4".into()]),
                     line: 2,
                 },
                 DataItem {
@@ -2879,7 +2965,7 @@ mod tests_layout {
         let p = Program {
             data: vec![DataItem {
                 label: Some("g".into()),
-                kind: DataKind::Half(vec![1, 2]),
+                kind: DataKind::Half(vec!["1".into(), "2".into()]),
                 line: 1,
             }],
             aliases: vec![],
@@ -2894,7 +2980,7 @@ mod tests_layout {
                     },
                     DataItem {
                         label: Some("loc2".into()),
-                        kind: DataKind::Half(vec![9, 8]),
+                        kind: DataKind::Half(vec!["9".into(), "8".into()]),
                         line: 5,
                     },
                 ],
@@ -3581,7 +3667,7 @@ pub fn compile(source: &str, base_dir: &Path) -> Result<Artifact> {
     // 全局数据区
     let mut start = addr;
     for item in &program.data {
-        push_data(&mut words, item)?;
+        push_data(&mut words, item, &symbols)?;
     }
     addr = words.len();
     regions.push(Region::new("全局数据区 (.DATA)", start as u32, addr as u32));
@@ -3589,10 +3675,16 @@ pub fn compile(source: &str, base_dir: &Path) -> Result<Artifact> {
     // 逐 kernel：局部静态区 → 指令区
     for (ki, kernel) in program.kernels.iter().enumerate() {
 
-        // kernel 局部静态区
+        // kernel 局部静态区（符号表 = 全局 + 本 kernel 局部，与指令编码一致）
+        let mut syms = symbols.clone();
+        if let Some(local) = kernel_locals.get(ki) {
+            for (k, v) in local {
+                syms.insert(k.clone(), *v);
+            }
+        }
         start = addr;
         for item in &kernel.data {
-            push_data(&mut words, item)?;
+            push_data(&mut words, item, &syms)?;
         }
         addr = words.len();
         regions.push(Region::new(
@@ -3600,13 +3692,7 @@ pub fn compile(source: &str, base_dir: &Path) -> Result<Artifact> {
             start as u32,
             addr as u32,
         ));
-        // kernel 指令区：编码时用「全局符号表 + 本 kernel 局部静态符号表」合并
-        let mut syms = symbols.clone();
-        if let Some(local) = kernel_locals.get(ki) {
-            for (k, v) in local {
-                syms.insert(k.clone(), *v);
-            }
-        }
+        // kernel 指令区：编码时用同一合并符号表
         start = addr;
         for inst in &kernel.instrs {
             let [hi, lo] = instr_words(encode_instr(inst, &syms)?);
@@ -3639,12 +3725,12 @@ pub fn compile(source: &str, base_dir: &Path) -> Result<Artifact> {
     })
 }
 
-/// 把一个数据项（`.half`/`.space`）展开为半字序列。
-fn push_data(words: &mut Vec<u16>, item: &DataItem) -> Result<()> {
+/// 把一个数据项（`.half`/`.space`）展开为半字序列。`.half` 在此刻才求值（符号表已就绪）。
+fn push_data(words: &mut Vec<u16>, item: &DataItem, symbols: &HashMap<String, u16>) -> Result<()> {
     match &item.kind {
-        DataKind::Half(vals) => {
-            for v in vals {
-                words.push(to_u16(*v, item.line)?);
+        DataKind::Half(toks) => {
+            for t in toks {
+                words.push(resolve_half_token(t, symbols, item.line)?);
             }
         }
         DataKind::Space(n) => {

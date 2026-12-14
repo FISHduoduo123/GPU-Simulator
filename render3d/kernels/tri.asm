@@ -192,7 +192,7 @@ ROW:
     BRAF ROW_DONE 0
     SUB r15 r8 r4
     BRAF USE_AB 2
-    HCVT r13 r11 8
+    HCVT r13 r10 8               // row>=yB：左边用 BC 边（SCX[1]），不是 xfAC
     BRA XL_DONE 0
 USE_AB:
     HCVT r13 r9 8

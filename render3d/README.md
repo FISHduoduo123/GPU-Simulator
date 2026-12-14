@@ -1,78 +1,111 @@
-# render3d —— 三棱锥线框（GPU 汇编内核 v1）
+# render3d —— 八棱锥线框（GPU 汇编内核，当前渲染流）
 
-用本项目的 GPU 汇编内核在模拟器上渲染一个三棱锥线框（256×128 RGB565 屏，`0x8000` 段显存）。
-设计详见 [DESIGN.md](DESIGN.md)。
+用本项目的 GPU 汇编内核在模拟器上渲染一个**双轴旋转的八棱锥线框**（八边形底面 + 八条侧棱，共 16 条边）：256×128 RGB565 屏，黑底，底面边绿色、侧棱红色。Y 轴（竖直轴）每帧 5.625° 整速、X 轴（俯仰）半速（φ = (frame>>1)·2π/64），形成持续翻滚。
+当前内核：`kernels/spin.asm`（v5，2026-12-11，八棱锥 + 双轴旋转 + warp 分组画线）。
 
-> ⚠️ 按项目规矩，构建/运行由你自己在终端执行；下面是命令建议，agent 不代跑。
+> 本文描述的是**当前生效的实现**，不是历史设计。旧版「tid0 单核画图」方案在本机 SIMT 语义下会死锁导致黑屏，已弃用（见下文「为什么没有 lane 分歧」）。
+> 屏幕控制端口协议见仓库根 `docs/display_spec.md`；整机规则见根 README / `docs/ARCHITECTURE.md`。
 
-## 文件
+## 一、每帧流水线（一帧 = 一次 kernel 启动，`next_kernel = spin` 自链）
 
-- `kernels/tetra.asm` —— v1 内核源码（静态线框）
-- `kernels/spin.asm` —— v2 内核源码（旋转三棱锥，自链循环帧）
-- `DESIGN.md` —— v1 设计规格（决策记录）
-- `DISPLAY_PORT.md` —— 0x0000 控制端口协议（REFRESH/CLEAR，2026-12-10 终稿）
-
-## 1. 汇编
-
-仓库根目录下执行（输出到 `render3d/tetra.hex`）：
-
-```bat
-assembler\target\x86_64-pc-windows-gnu\release\assembler.exe render3d\kernels\tetra.asm render3d\tetra.hex
+```
+        ┌───────────────────── spin 一帧 ─────────────────────┐
+清显存   │ 16 线程（4 warp × 4 lane）协作，每人写 2048 个半字     │
+(0x8000 │ 步长 16，tid 线性 id = by*8 + bx*4 + ty*2 + tx          │
+ –0xFFFF)│                                                        │
+SYNC ①  │ 全体 warp 到齐才继续（SYNC 释放 = 全体 Work 槽位到齐）  │
+重臂     │ 全体 lane 写 0x0000 = 0（把 REFRESH 的 bit0 拉回 0）     │
+投影     │ 每个 warp 冗余各算一份：查 COSTAB/SINTAB（θ=(frame&63)·2π/64）│
+        │  Y 轴：x1 = x·cosθ+z·sinθ，z1 = z·cosθ−x·sinθ（θ=frame·2π/64）│
+        │  X 轴：y2 = y·cosφ−z1·sinφ       （φ=(frame>>1)·2π/64，半速） │
+        │  sx = 128 + f2i(x1)，sy = 64 − f2i(y2)（F2I 取 int，RNE）  │
+        │  9 顶点坐标存内核局部 .space VSCR（sx/sy 交错 18 半字）  │
+frame++ │ 仅 tid==0 的线程 FRAME+1（SEL 选 1/0，无分歧）           │
+画边     │ 按 warp 分工画 16 条边（warp 内 4 lane 全程同步冗余执行）│
+        │  warp0: v0→v1 v1→v2 v2→v3 v3→v4（底边 绿 0x07E0）       │
+        │  warp1: v4→v5 v5→v6 v6→v7 v7→v0（底边 绿 0x07E0）       │
+        │  warp2: v0→v8 v1→v8 v2→v8 v3→v8（侧棱 红 0xF800）       │
+        │  warp3: v4→v8 v5→v8 v6→v8 v7→v8（侧棱 红 0xF800）       │
+        │  （Bresenham：SEL 驱动 err，无 BRAF 长循环歧义）         │
+SYNC ②  │ 全体 warp 到齐（保证边画完后再上屏）                     │
+REFRESH  │ 全体 lane 写 0x0000 = 1（0→1 边沿 → 刷新；等值寄存器写 │
+        │ 多次无副作用）                                          │
+DONE     │ 全部 warp → Standby → 调度器链式启动下一帧（cfg1=0x0001）│
+        └───────────────────────────────────────────────────┘
 ```
 
-或直接把 `tetra.asm` 拖到 `assembler\examples\compile.bat`（会把 `tetra.hex` 生成在
-`kernels\` 旁边，注意这个脚本只负责汇编，路径与上面略有不同）。
+关键点：**一帧 ≈ 16.4k 周期**；`FRAME` 每帧 +1 → θ 每帧 5.625°（64 帧一圈）。
 
-汇编成功后，输出里的「=== 启动列表区 ===」表给出了 kernel 启动配置块地址——当前布局下**固定为 `0x0001` 起**（地址 0 保留，随后是全部 kernel 的启动列表，`.DATA` 顺延），下一步的 `--cfg-base` 用的就是这一列「起始」地址。
+## 二、为什么没有 lane 级分歧
 
-## 2. 运行（会弹出显示窗口）
+本机 SIMT = **每 warp 一个 PC**。`BRAF` 混合分支会：跳到目标地址、只使能满足条件的 lane、
+其余 lane 在到达下一个 SYNC 前一直关闭；且本机没有 lane 级 reconvergence 标记。
 
-```bat
-cargo run --bin gpu -- run render3d\tetra.hex 100000 --cfg-base 0x0001
+初版「tid0 画图、其余跳过」在此语义下画图块**永远不会被执行**（ lane0 被关闭旁路），
+导致 FB 全 0 → 黑屏（2026-12-11 定位修复）。所以 v3 的原则是：
+
+1. **warp 内 4 个 lane 永远执行相同指令**（冗余算相同结果，写同址同值，无害）；
+2. 需要「不同的活」时，**按 warp 分工**（warp 各有独立 PC，互不干扰）；
+3. 只读/写都放在全 lane 统一执行的路径上（如 FRAME++ 用 SEL 无分歧谓词，REFRESH 全员写 1）。
+
+## 三、内存布局（运行时）
+
+| 地址 | 内容 |
+|---|---|
+| `0x0000` | 屏幕控制端口：bit0 REFRESH（0→1 上升沿 → 整屏重绘）、bit1 CLEAR（置黑）；本内核只用 bit0 |
+| `0x0001` 起 | 启动列表区：每条 6 半字 = `code, next, grid_x, grid_y, block_x, block_y`；`spin` 自链（`next = 0x0001`） |
+| `.DATA` 区 | `VT`（9 顶点 fp16：底面正八边形 y=-40、R=44 + 顶点 (0,48,0)）、`COSTAB/SINTAB`（θ = i·2π/64，i∈[0,63]） |
+| 内核局部区 | `VSCR`（投影结果 8 半字）、`FRAME`（帧计数，原始整数语义） |
+| `0x8000–0xFFFF` | 显存 = 256×128 RGB565，`addr = 0x8000 \| (x<<7) \| y`，y<128 |
+
+`.CONFIG` 声明 grid 4×4 / warp 2×2，但**实际派发范围由 `cfg4/cfg5`（=block 上限 1,1）决定**，
+恒为 2×2 = 4 个 block = 4 个 warp = 16 线程（kernel 的 tid 公式按此设计）。
+
+## 四、文件
+
+- `kernels/spin.asm` —— 当前内核（v5，八棱锥 + 双轴旋转）
+- `kernels/tetra.asm` —— v1 静态线框内核，**仍是 tid0 分歧写法，存在同款分歧问题（未修）**
+- `spin.hex` / `tetra.hex` —— 汇编产物（`.gitignore` 不入库；hex 会随源码改动需重新汇编）
+
+## 五、构建 / 运行
+
+```bash
+# 1) 汇编（用 Rust 版；py 版对宏标签有已知问题，勿用）
+cd assembler
+cargo run --release -- ..\render3d\kernels\spin.asm ..\render3d\spin.hex
+
+# 2) 运行（窗口模式；关窗即退出）
+cargo run --release -- run render3d\spin.hex
+# 默认最大周期 1,000,000（≈60 帧，跑完停在最后一帧）；
+# 想看别的姿态可换更大/更小的值：cargo run --release -- run render3d\spin.hex 400000
 ```
 
-- `run`：整机运行（调度器 + 4 warp + 全局内存 + SYNC），`run` 模式会自动弹出显示窗口；
-  关窗 = 退出进程。
-- 最后一个参数是最大周期数（缺省 1000000），本内核几千周期内就 DONE。
-- `--cfg-base HEX`：kernel 启动列表区的**半字地址**（hex）。**不要拍脑袋写 0x0000**——
-  地址 0 为保留区，**启动列表固定从 `0x0001` 起**，随后才是 VT 顶点表（`.DATA`）；默认即可，省略参数时非交互环境也取 `0x0001`。
-  写错（比如 0x0000）会让调度器把保留区当配置去读，界面全黑。旧版默认 `0x0000` 已变更为 `0x0001`。
+- `--cfg-base` 默认即 `0x0001`（启动列表固定从地址 1 起），通常不用传。
+- 注意：`run` 模式没有帧率锁定，全速跑完即停；想"持续动画"需要额外加呈现节流（窗口侧改 ~16ms sleep，未做）。
+- `tetra.asm` 同理用 `--cfg-base 1`。
 
-## 3. 预期结果
+## 六、验收与排错
 
-黑底窗口中出现一个四面体线框：外轮廓大三角 + 内部顶点扇形连线：
+诊断示例（不弹窗）：
 
-- A(128, 12) → B(72, 100)、A→C(180, 108)、A→D(146, 76)：三条从顶点发出的边（红 / 绿 / 蓝）
-- B(72, 100) → C(180, 108)：底边（黄；被 B→D 品红、D→C 青重复覆盖，最终显示 B–D 段品红、D–C 段青）
-- D 的投影落在三角形 ABC 内部，所以画面里能看到内部顶点 D 连向三个外顶点
+```bash
+cargo run --release --example spin_check -- render3d/spin.hex   # 显存非零半字数 / 行预览
+cargo run --release --example spin_trace -- render3d/spin.hex 60000   # 前 warp0 的 PC/寄存器轨迹
+```
 
-若画面不符，优先看：
-
-1. `--cfg-base` 是否等于汇编器「=== 启动列表区 ===」表里的「起始」列（本布局固定为 0x0001；写 0x0000 = 黑屏）；
-2. 端点坐标（顶点表 VT，见 `kernels/tetra.asm` 的 `.DATA` 段）与 `VSCR` 投影暂存（内核局部 `.space`）。
-
-## 4. 排错入口
+预期：`mem_nz` 在 100~500 量级波动（清屏→画线循环），PC 会离开清屏循环进入画图段并完成多帧。
+若仍全黑：先确认汇编/hex 是改后重汇编的，再看 `--cfg-base` 是否为 0x0001，再查 `docs/display_spec.md`。
 
 | 症状 | 排查 |
 |---|---|
-| 汇编报错 | 先看报错行号对应的 `.asm` 行；宏展开问题看「=== 宏列表 ===」一节 |
-| 窗口全黑 | cfg-base 没对上（启动列表区地址不对）→ 线程没跑起来；检查 `--cfg-base` 取汇编输出的表格值 |
-| 只有部分边 | 端点/边表问题，对照 VT 与 `_edge_draw_` 调用顺序 |
-| 直接退出、窗口闪退 | 内核非法指令/死循环到 maxcycles；先用默认最大周期再看输出 |
+| 黑屏 | 先怀疑 hex 没重汇编 / cfg-base 错；再按 spin_trace 看 PC 是否困在清屏循环 |
+| 有像素但不转 | FRAME 未递增（早期 v3 踩过：FRAME++ 误用了被宏覆写的 r5 作为 tid，θ 恒定 → 静态） |
+| 窗口不动但很快结束 | 默认 1e6 周期上限；加大周期数或看"二、"里的帧率说明 |
+| 边缺失/颜色错 | 查对应 warp 的内核分支（warp0..3 分配的边见上表）与 `VSCR` |
 
-## 5. 旋转三棱锥（v2，spin.asm）
+## 七、已知限制
 
-自链循环帧内核：每帧 = 一次 kernel 启动（`next_kernel = spin`），16 线程协作清显存 → tid0 按 `frame & 63` 查 cos/sin LUT（θ = i·2π/64）绕 Y 轴旋转投影 → tid0 画 6 条边 → 帧末写 `0x0000 = 1`（REFRESH 上升沿，整屏上屏）。协议见 [DISPLAY_PORT.md](DISPLAY_PORT.md)。
-
-```bat
-assembler\target\x86_64-pc-windows-gnu\release\assembler.exe render3d\kernels\spin.asm render3d\spin.hex
-cargo run --bin gpu -- run render3d\spin.hex 100000000 --cfg-base 0x0001
-```
-
-- `--cfg-base 0x0001`：启动列表固定从 `0x0001` 起（默认即可省略）；若未来再布局变动，以汇编输出「=== 启动列表区 ===」表「起始」列为准。
-- 内核自链不断（不写终止条件），`最大周期` 就是"跑多少周期后停"；窗口关掉即退出，也可在窗口保留最后画面后按终端回车退出；想停就用较小周期数或直接关窗。
-- 预期：黑底窗口中彩色线框（红/绿/蓝/黄/品红/青）绕竖轴连续旋转。
-- 排错：全黑 → 多半是 window 侧 REFRESH 未实现/cfg-base 错；画面静止不转 → frame 没递增（看 FRAME 地址写）；画面撕裂/残影 → 对照 DISPLAY_PORT.md 的清屏 + 上升沿契约。
-- 注意：`render3d/tetra.hex` 与 `render3d/spin.hex` 已于 2026-12-10 按「启动列表前移（0x0001 起）」**裁决 (b)** 重新汇编（tetra code_start=0x001B、spin code_start=0x009C，`.DATA` 顺延）。重新汇编后以汇编输出为准。
-
-> 汇编器注意：`assembler/target/` 下的预编译 `assembler.exe` 可能落后于 `assembler/src/main.rs`（本次会话已用源码重编并重新生成 `spin.hex`）。若源码有更新，先 `cd assembler && cargo build --release` 再汇编。
+- 无帧率锁定（CPU 全速，最终停在最后一帧）。
+- 共享顶点像素由 2 个 warp 先后写，颜色由写入顺序决定（纯视觉，无害）。
+- tid0/VSCR/FRAME/REFRESH 均整 lane 冗余——正确但不省功耗；要更省可让 4 warp 各算 1 个顶点 + 1 道 SYNC，目前不值得。
+- `tetra.asm` 未移植到 v3 写法。
