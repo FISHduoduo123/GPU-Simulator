@@ -1,10 +1,11 @@
 // render3d / kernels/spin.asm — v6：八棱锥，双轴旋转 + Gouraud 填充（画家算法）
 // 流程（每帧 = 一次 kernel 启动，next_kernel=spin 自链）：
 //   全 16 线程协作清显存 0x8000–0xFFFF
-//   → 各 warp 冗余算投影：查 _COSTAB/_SINTAB（θ = (frame&63)·2π/64，φ = (frame>>1)·2π/64）
+//   → 各 warp 冗余算投影：查 _COSTAB/_SINTAB（θ = ((frame>>1)&63)·2π/64，φ = ((frame>>2)&63)·2π/64）
 //      双轴旋转 → sx = OX + f2i(x1)，sy = OY − f2i(y2)；z = z1z2 和 y 再取 int+偏置 64（画家排序用）
 //   → FRAME++（仅全局 tid==0）
 //   → 画家算法：14 个面按 z 之和降序排序（插入排序，全部 lane 冗余），从远到近逐面填充
+//      FACETAB 前 8 面为侧面（Gouraud 顶点色），后 6 面为底面（平绿，RGB565 00000_111111_00000）
 //      每面两条 span（AB / BC + 恒定 AC 边），每行两端 fp16 插值 x；颜色为 Gouraud：
 //      端点色沿边 fp16 插值，行内再按 span 线性插值，RGB565 写 FB（含换边标志，保证
 //      winding 反向时左右两端颜色与屏幕位置一致）
@@ -144,18 +145,18 @@ CLEAR_DONE:
     // ---- 每个 warp 冗余算投影（16 个线程算出相同的 sx/sy，无分歧）----
     LDI r13 FRAME
     LDR r9 r13 r0        // frame（raw bits，整数语义）
-    LDI r14 2
-    SHR r10 r9 r14       // frame >> 2
+    LDI r14 1
+    SHR r10 r9 r14       // frame >> 1
     LDI r14 63
-    AND r10 r10 r14      // idx1 = (frame>>2) & 63（Y 轴，1/4 角速度）
+    AND r10 r10 r14      // idx1 = (frame>>1) & 63（Y 轴，每 2 帧转一步）
     LDI r13 COSTAB
     LDR r3 r13 r10       // cosθ
     LDI r13 SINTAB
     LDR r4 r13 r10       // sinθ
-    LDI r14 3
-    SHR r10 r9 r14       // frame >> 3
+    LDI r14 2
+    SHR r10 r9 r14       // frame >> 2
     LDI r14 63
-    AND r10 r10 r14      // idx2 = (frame>>3) & 63（X 轴，1/8 角速度）
+    AND r10 r10 r14      // idx2 = (frame>>2) & 63（X 轴，每 4 帧转一步）
     LDI r13 COSTAB
     LDR r1 r13 r10       // cosφ
     LDI r13 SINTAB
@@ -311,6 +312,19 @@ FACE_LOOP:
     ADD r11 r11 r12              // SCR+16
     ADD r11 r11 r15              // +k
     LDR r9 r11 r0                // f
+    // 底面标志：f>=8 → SCR[93]=1，否则 0（底面 = f 8..13，见 FACETAB 顺序）
+    LDI r14 8
+    SUB r15 r9 r14               // f - 8
+    BRAF BF_SET 3
+    BRAF BF_SET 0
+    LDI r15 0
+    BRA BF_STORE 0
+BF_SET:
+    LDI r15 1
+BF_STORE:
+    LDI r11 SCR
+    LDI r14 93
+    STR r15 r11 r14              // SCR[93] = 是否底面
     // 三个顶点索引
     LDI r11 FACETAB
     LDI r15 3
@@ -401,12 +415,18 @@ FS01B_D:
     // ---- 排序后：保存 yA/yC，解包三色 RGB565 → fp16 存 SCR（CCOL@80..88） ----
     // SCR 布局新增：64-66 xfAB/xfBC/xfAC，67-69 stepAB/stepBC/stepAC，
     //             70-72 invDyAB/AC/BC，73 adrEnd，74-76(空)，76-78 cR 暂存，
-    //             80-88 CCOL(sorted A.R..C.B)，90/91 = yA/yC
+    //             80-88 CCOL(sorted A.R..C.B)，90/91 = yA/yC，93 = 底面标志（f>=8 → 平绿）
     LDI r15 SCR
     LDI r14 90
     STR r2 r15 r14               // SCR[90] = yA
     LDI r14 91
     STR r6 r15 r14               // SCR[91] = yC
+    // 底面 → 平绿色，不解包顶点色（注意：r15 必须保持 SCR 基址，供后续 STR 使用）
+    LDI r11 SCR
+    LDI r14 93
+    LDR r11 r11 r14            // r11 = 底面标志
+    SUB r11 r11 r0             // 非零 = 底面
+    BRAF GREEN_BASE 1
     // --- cA(r9) → CCOL[80..82] ---
     LDI r14 11
     SHR r2 r9 r14
@@ -467,6 +487,32 @@ FS01B_D:
     HCVT r2 r2 7
     LDI r14 88
     STR r2 r15 r14               // CCOL[8] C.B
+    BRA UNPACK_DONE 0
+GREEN_BASE:
+    // 平绿：R=0, G=63, B=0（fp16）→ 面色一致，行内 dc≈0
+    LDI r15 SCR
+    LDI r10 0
+    LDI r14 80
+    STR r10 r15 r14              // CCOL[0] A.R
+    LDI r14 83
+    STR r10 r15 r14              // CCOL[3] B.R
+    LDI r14 86
+    STR r10 r15 r14              // CCOL[6] C.R
+    LDI r11 63
+    HCVT r11 r11 7               // fp16(63)
+    LDI r14 81
+    STR r11 r15 r14              // CCOL[1] A.G
+    LDI r14 84
+    STR r11 r15 r14              // CCOL[4] B.G
+    LDI r14 87
+    STR r11 r15 r14              // CCOL[7] C.G
+    LDI r14 82
+    STR r10 r15 r14              // CCOL[2] A.B
+    LDI r14 85
+    STR r10 r15 r14              // CCOL[5] B.B
+    LDI r14 88
+    STR r10 r15 r14              // CCOL[8] C.B
+UNPACK_DONE:
     // ---- 从 SCR 重载 yA/yC（r2 在解包中已覆盖） ----
     LDI r15 SCR
     LDI r14 90

@@ -68,7 +68,12 @@ def render_ref(verts):
         # 颜色：打包 RGB565 → fp16 通道
         def unpack(c):
             return [f16((c >> 11) & 31), f16((c >> 5) & 63), f16(c & 31)]
-        cA, cB, cC = unpack(A[3]), unpack(B[3]), unpack(C[3])
+        if fi >= 8:                      # FACETAB 前 8 面为侧面，后 6 面为底面 → 平绿
+            cA = [f16(0), f16(63), f16(0)]
+            cB = [f16(0), f16(63), f16(0)]
+            cC = [f16(0), f16(63), f16(0)]
+        else:
+            cA, cB, cC = unpack(A[3]), unpack(B[3]), unpack(C[3])
         yA, yB, yC = A[1], B[1], C[1]
         xA, xB, xC = A[0], B[0], C[0]
         dyAB = yB - yA; dyAC = yC - yA; dyBC = yC - yB
