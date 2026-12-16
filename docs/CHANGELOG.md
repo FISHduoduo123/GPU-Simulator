@@ -89,3 +89,5 @@
 - 2026-12-11：**bresenham 示例补画终点像素**——循环是「先画本点、再步进、后判终点」，步进到终点立刻 DONEF 会漏画终点那一拍（四角缺 1 像素、折角开口）。在终点判定前再落一次当前点，折角补齐；非终点拍重复写同色无害。`assembler/examples/bresenham.asm` 同步注释。
 - 2026-12-11：**新增硬性规则 8**（用户裁定）——排查问题时把怀疑的每个地方整理成问题问用户，用户确认后再动手；不凭猜测直接改。同步更新 docs/ARCHITECTURE.md §10 硬性规则速览。
 - 2026-12-11：**新增硬性规则 9**（用户裁定）——调用压缩类工具（compress / decompress / search_context / acp_status）前先按工具 schema 核对参数（先 acp_status 确认有效区间 / block ID），连续失败 2 次即停下向用户核对，禁止盲目重试陷入死循环。同步更新 docs/ARCHITECTURE.md §10 硬性规则速览。
+- 2026-12-15：gpu run 新增 --max-cycles N（0 = 无限）；[最大周期] 位置参数缺省改为**不限**（直到 done / 关窗退出），旧的缺省 1000000 不再默认限制；位置参数与 --max-cycles 同给则报错。README.md / packaging/README.md 同步。cargo check ✅。
+- 2026-12-16：render3d 文档重写——README.md 改为现役渲染管线架构说明（spin/cube/Tri Gouraud 的投影/光栅化/画家算法/验证方法）；MODEL_FORMAT.md、RASTERIZER.md 加“已被取代、仅存档”横幅。

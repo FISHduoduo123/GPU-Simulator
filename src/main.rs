@@ -1,7 +1,7 @@
 //! GPU 模拟器命令行入口：加载程序镜像，运行到 HLT/DONE 或上限，默认安静运行（仅结束时打印摘要行）；--trace 恢复逐周期三表打印。
 //!
 //! 用法：
-//!   gpu run <程序文件> [最大周期] [--cfg-base HEX] [--trace] [--fps N]
+//!   gpu run <程序文件> [最大周期] [--cfg-base HEX] [--trace] [--fps N] [--max-cycles N]
 //!   --trace：run 模式逐周期打印整机状态（默认安静，仅结束时打印摘要行）
 //!   gpu step <程序文件> [周期数] [--cfg-base HEX] —— 逐周期推进（整机单步）
 //!
@@ -393,13 +393,13 @@ fn main() -> ExitCode {
 fn print_help() {
     println!(
         "GPU 模拟器命令行\n\n\
-         用法：\n  gpu run <程序文件> [最大周期] [--cfg-base HEX] [--trace] [--fps N]\n  gpu step <程序文件> [周期数] [--cfg-base HEX]\n\n         --trace：run 模式逐周期打印整机三表；默认安静，run 结束时仅打印摘要行。\n         --fps N：窗口按 N 帧/秒播放（0 = 不限速，默认 15）。每次 REFRESH 上屏后休眠 1000/N 毫秒。\n\n\
+         用法：\n  gpu run <程序文件> [最大周期] [--cfg-base HEX] [--trace] [--fps N] [--max-cycles N]\n  gpu step <程序文件> [周期数] [--cfg-base HEX]\n\n         --trace：run 模式逐周期打印整机三表；默认安静，run 结束时仅打印摘要行。\n         --fps N：窗口按 N 帧/秒播放（0 = 不限速，默认 15）。每次 REFRESH 上屏后休眠 1000/N 毫秒。\n         --max-cycles N：最大周期数（0 = 无限；缺省无限运行，直到 done / 关窗退出）；位置参数 [最大周期] 与本选项二选一。\n\n\
          非交互环境（stdin 非 TTY / 管道 / 重定向）下不再阻塞：读一行有则用之，否则默认 1；\n\
          也可用 --cfg-base <HEX>（或 --cfg-base=<HEX>）直接指定，完全跳过询问。\n\
          run/step 都是整机运行（调度器 + 4 warp + 全局内存 + SYNC）。启动时先载入程序镜像，\n\
          再询问 kernel 表基址（16 进制，空=1（地址 0 保留给控制端口），范围 0..65535），回车即产生一次 start 上升沿。启动列表固定从 0x0001 起，含 .DATA 的镜像也恒成立（默认即可）。\n\
          step 模式下每走一周期会提示：s/空行=下一周期，m=以 .hex 镜像格式打印当前内存，q/EOF=退出；\n\
-         停机（HLT/DONE）后自动结束。[周期数] 为单步上限（缺省不限）；run 的[最大周期]缺省 1000000。\n\n\
+         停机（HLT/DONE）后自动结束。[周期数] 为单步上限（缺省不限）；run 的[最大周期]缺省为无限（0 = 无限）。\n\n\
          程序文件：\n\
          - .hex 内存镜像：每行 `地址: 字0 字1 …`（地址/字均为 16 进制半字）\n\
          - 汇编/24bit 十六进制：每行一条指令，`#` 注释；支持助记符（见下）\n\n\
@@ -439,6 +439,7 @@ fn run_device(args: &[String], step_mode: bool) -> ExitCode {
     let mut cfg_base_arg: Option<String> = None;
     let mut trace = false;
     let mut fps: u32 = 15; // 默认 15 FPS；0 = 不节流
+    let mut max_cycles_arg: Option<u64> = None;
     let mut pos: Vec<&String> = Vec::with_capacity(args.len());
     let mut i = 0;
     while i < args.len() {
@@ -469,6 +470,24 @@ fn run_device(args: &[String], step_mode: bool) -> ExitCode {
                 Err(_) => { eprintln!("--fps 需要非负整数，得到：{v}"); return ExitCode::FAILURE; }
             }
             i += 1;
+        } else if a == "--max-cycles" {
+            let Some(v) = args.get(i + 1) else {
+                eprintln!("--max-cycles 需要一个整数参数（0 = 无限）");
+                return ExitCode::FAILURE;
+            };
+            match v.parse::<u64>() {
+                Ok(0) => max_cycles_arg = Some(u64::MAX),
+                Ok(n) => max_cycles_arg = Some(n),
+                Err(_) => { eprintln!("--max-cycles 需要非负整数，得到：{v}"); return ExitCode::FAILURE; }
+            }
+            i += 2;
+        } else if let Some(v) = a.strip_prefix("--max-cycles=") {
+            match v.parse::<u64>() {
+                Ok(0) => max_cycles_arg = Some(u64::MAX),
+                Ok(n) => max_cycles_arg = Some(n),
+                Err(_) => { eprintln!("--max-cycles 需要非负整数，得到：{v}"); return ExitCode::FAILURE; }
+            }
+            i += 1;
         } else if a == "--trace" {
             trace = true;
             i += 1;
@@ -490,8 +509,18 @@ fn run_device(args: &[String], step_mode: bool) -> ExitCode {
         Ok(b) => b,
         Err(e) => { eprintln!("读取 {} 失败：{e}", path); return ExitCode::FAILURE; }
     };
-    let maxcycles = pos.get(1).and_then(|s| s.parse::<u64>().ok())
-        .unwrap_or(if step_mode { u64::MAX } else { 1_000_000 });
+    let maxcycles = match (pos.get(1), max_cycles_arg) {
+        (Some(_), Some(_)) => {
+            eprintln!("最大周期不能同时用位置参数和 --max-cycles 指定");
+            return ExitCode::FAILURE;
+        }
+        (Some(s), None) => match s.parse::<u64>() {
+            Ok(v) => v,
+            Err(_) => { eprintln!("最大周期需要非负整数，得到：{s}"); return ExitCode::FAILURE; }
+        },
+        (None, Some(v)) => v,
+        (None, None) => u64::MAX, // 缺省 = 无限运行
+    };
     let (mem, desc) = match load_memory(&body) {
         Ok(v) => v,
         Err(e) => { eprintln!("{e}"); return ExitCode::FAILURE; }
@@ -507,7 +536,8 @@ fn run_device(args: &[String], step_mode: bool) -> ExitCode {
         },
     };
     let mut g = Gpu::with_memory(mem, cfg_base);
-    println!("== GPU 设备：{}，kernel 表基址=0x{:04X}，最大 {} 周期 ==", desc, cfg_base, maxcycles);
+    let cycle_limit = if maxcycles == u64::MAX { "不限".to_string() } else { maxcycles.to_string() };
+    println!("== GPU 设备：{}，kernel 表基址=0x{:04X}，最大 {} 周期 ==", desc, cfg_base, cycle_limit);
 
     // 显存显示屏：仅 run 模式开窗（step 保持终端单步体验）；关窗 = 退出进程
     let mut display = if step_mode {
