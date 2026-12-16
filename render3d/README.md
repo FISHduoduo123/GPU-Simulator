@@ -18,7 +18,33 @@
 所有内核都跑在同一个显示管线上：**软件光栅化 → 0x8000..0xFFFF 显存 → REFRESH 信号 → Win32 GDI 窗口**。
 没有硬件 3D 单元，一切（投影、排序、光栅、着色）都是普通整数/fp16 指令堆出来的。
 
-## 2. 机器与帧模型
+## 2. 构建与运行
+
+汇编用 Rust 版（Python 版对宏标签有已知问题，勿用于这些内核）。先在 `assembler/` 目录汇编，再回到仓库根目录运行：
+
+```bash
+# 1) 汇编（在 assembler/ 目录下）
+cd assembler
+cargo run --release -- ../render3d/kernels/spin.asm     ../render3d/spin.hex      # 八棱锥
+cargo run --release -- ../render3d/kernels/cube.asm      ../render3d/cube.hex      # 16 立方体
+cargo run --release -- ../render3d/kernels/tetra.asm     ../render3d/tetra.hex     # 四面体（早期教学内核，tid0 分歧写法，未修）
+cargo run --release -- ../render3d/kernels/tri.asm       ../render3d/tri.hex       # 单三角形 Gouraud
+cargo run --release -- ../render3d/kernels/tri_flat.asm  ../render3d/tri_flat.hex  # 平直着色最小样例
+
+# 2) 运行（回到仓库根目录；Win32 窗口模式，关窗即退出）
+cargo run --release -- run render3d/spin.hex
+cargo run --release -- run render3d/cube.hex
+cargo run --release -- run render3d/tetra.hex
+cargo run --release -- run render3d/tri.hex
+cargo run --release -- run render3d/tri_flat.hex
+```
+
+- `--cfg-base` 缺省 `0x0001` 即可，无需显式传入
+- `[最大周期]` 缺省不限（直到 done / 关窗退出）；想限帧数可传位置参数（如 `cargo run --release -- run render3d/spin.hex 400000`）或 `--max-cycles N`
+- `.hex` 不入库（`.gitignore`），改了 `.asm` 必须重新汇编
+- `--trace` 可逐周期打印整机三表；`cargo run --release -- step render3d/spin.hex` 可单步调试
+
+## 3. 机器与帧模型
 
 | 概念 | 说明 |
 |---|---|
@@ -42,7 +68,7 @@
  → 全部画完后一次 0x0000 = 1（REFRESH）→ DONE
 ```
 
-## 3. 投影（fp16，RNE）
+## 4. 投影（fp16，RNE）
 
 - 旋转角由帧号给出，走 LUT（`COSTAB/SINTAB`，64 项 fp16，θ=i·2π/64）：
   - Y 轴：`θ = (frame>>1) & 63`（每 2 帧 1 步）
@@ -54,7 +80,7 @@
 
 **立方体平移**：cube.asm 在 fp16 域把 `(tx, ty)` 加进旋转结果之后再 `f2i`，`OFFTAB` 里 16 个 `(tx,ty)`（fp16，世界坐标、屏幕 y 向上为正）。
 
-## 4. 光栅化（每面）
+## 5. 光栅化（每面）
 
 顶点按 y 升序重排为 A(yA)/B(yB)/C(yC)（yA ≤ yB ≤ yC）：
 
@@ -68,7 +94,7 @@
 
 **面排序（画家算法）**：每面 `z = Σ zᵢ`（int16 加法回绕），14 或 12 面做插入排序（lane 冗余），从远到近逐面画。不做面内剔除，凸体/不相交体即正确。
 
-## 5. 两个内核的差异
+## 6. 两个内核的差异
 
 | | spin.asm | cube.asm |
 |---|---|---|
@@ -81,12 +107,12 @@
 
 spin 的旋转角速度相对 v6 翻倍（θ: `frame>>1`，φ: `frame>>2`）。
 
-## 6. 显存/局部存储布局
+## 7. 显存/局部存储布局
 
 - **`.DATA`（全局）**：VTAB/VT（顶点）、FACETAB（面索引绝对地址，`LDR` 直接读得到顶点地址，无需基址运算）、COSTAB/SINTAB、（cube）OFFTAB/CTAB
 - **`.kernel` 局部静态区**：`VSCR`（每顶点 `sx,sy,z,color` 共 4×n 半字，本帧重写）、`SCR`（512 半字工作区：`0..11/12`=SZ、`16..27`=SRC、`60`=面循环 k、`64..72`=xf/step/invDy、`73`=addrEnd、`76..78`=cR 暂存、`80..88`=CCOL、`90/91`=yA/yC、`92`=换边标志；cube 另用 `94..97`=cube 序号/平移/颜色），`FRAME`（帧计数，原始整数语义）
 
-## 7. 验证方法
+## 8. 验证方法
 
 模拟器是 ISA 级逐位符号执行器（fp16 走 numpy 语义），不跑真机也能逐像素对比：
 
@@ -102,7 +128,7 @@ python verify_cubes.py 0 1 2 9 63   # cube：同上
 
 Rust 版汇编器与 Python 版逐字节一致（见 `assembler/README.md`）；`.hex` 不入库（`.gitignore`）。
 
-## 8. 已知限制
+## 9. 已知限制
 
 - **无裁剪**：顶点必须落在 256×128 内，越界会把像素写到错误地址（环绕）
 - **无 Z 缓冲**：画家算法只保证"凸体或互不相交"时正确；相交多边形会画错
@@ -111,7 +137,7 @@ Rust 版汇编器与 Python 版逐字节一致（见 `assembler/README.md`）；
 - **性能**：模拟器每帧约 0.85–1.2M 条指令，跑慢；真机上才是实时的
 - 只写了所需指令子集的汇编器（见 `assembler/README.md`）
 
-## 9. 相关文档
+## 10. 相关文档
 
 - 硬件显示规格（REFRESH/CLEAR 语义、Win32 blit）：`../docs/display_spec.md`
 - GPU 微架构 / 指令集：`../docs/ARCHITECTURE.md`、`../docs/指令集表.md`
