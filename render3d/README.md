@@ -1,111 +1,119 @@
-# render3d —— 八棱锥线框（GPU 汇编内核，当前渲染流）
+# render3d —— GPU 图形渲染管线（Spin / Cube）
 
-用本项目的 GPU 汇编内核在模拟器上渲染一个**双轴旋转的八棱锥线框**（八边形底面 + 八条侧棱，共 16 条边）：256×128 RGB565 屏，黑底，底面边绿色、侧棱红色。Y 轴（竖直轴）每帧 5.625° 整速、X 轴（俯仰）半速（φ = (frame>>1)·2π/64），形成持续翻滚。
-当前内核：`kernels/spin.asm`（v5，2026-12-11，八棱锥 + 双轴旋转 + warp 分组画线）。
+> 本文描述本目录内**现役**渲染管线的架构与实现要点（截至 2026-12）。
+> 看懂本文即可读懂 `kernels/*.asm`。旧文档 `MODEL_FORMAT.md` / `RASTERIZER.md` 描述的是
+> 更早期的设计，已过时，保留仅作历史参考。
+> 硬件侧（显存映射、REFRESH/CLEAR 语义、Win32 显示线程）见 `../docs/display_spec.md`；
+> GPU 指令集/微架构见 `../docs/ARCHITECTURE.md` 与 `../docs/指令集表.md`。
 
-> 本文描述的是**当前生效的实现**，不是历史设计。旧版「tid0 单核画图」方案在本机 SIMT 语义下会死锁导致黑屏，已弃用（见下文「为什么没有 lane 分歧」）。
-> 屏幕控制端口协议见仓库根 `docs/display_spec.md`；整机规则见根 README / `docs/ARCHITECTURE.md`。
+## 1. 这是什么
 
-## 一、每帧流水线（一帧 = 一次 kernel 启动，`next_kernel = spin` 自链）
+在自研的 16 线程（4×4 grid × 2×2 warp）SIMT GPU 上跑的**纯软件 3D 渲染管线**：
 
-```
-        ┌───────────────────── spin 一帧 ─────────────────────┐
-清显存   │ 16 线程（4 warp × 4 lane）协作，每人写 2048 个半字     │
-(0x8000 │ 步长 16，tid 线性 id = by*8 + bx*4 + ty*2 + tx          │
- –0xFFFF)│                                                        │
-SYNC ①  │ 全体 warp 到齐才继续（SYNC 释放 = 全体 Work 槽位到齐）  │
-重臂     │ 全体 lane 写 0x0000 = 0（把 REFRESH 的 bit0 拉回 0）     │
-投影     │ 每个 warp 冗余各算一份：查 COSTAB/SINTAB（θ=(frame&63)·2π/64）│
-        │  Y 轴：x1 = x·cosθ+z·sinθ，z1 = z·cosθ−x·sinθ（θ=frame·2π/64）│
-        │  X 轴：y2 = y·cosφ−z1·sinφ       （φ=(frame>>1)·2π/64，半速） │
-        │  sx = 128 + f2i(x1)，sy = 64 − f2i(y2)（F2I 取 int，RNE）  │
-        │  9 顶点坐标存内核局部 .space VSCR（sx/sy 交错 18 半字）  │
-frame++ │ 仅 tid==0 的线程 FRAME+1（SEL 选 1/0，无分歧）           │
-画边     │ 按 warp 分工画 16 条边（warp 内 4 lane 全程同步冗余执行）│
-        │  warp0: v0→v1 v1→v2 v2→v3 v3→v4（底边 绿 0x07E0）       │
-        │  warp1: v4→v5 v5→v6 v6→v7 v7→v0（底边 绿 0x07E0）       │
-        │  warp2: v0→v8 v1→v8 v2→v8 v3→v8（侧棱 红 0xF800）       │
-        │  warp3: v4→v8 v5→v8 v6→v8 v7→v8（侧棱 红 0xF800）       │
-        │  （Bresenham：SEL 驱动 err，无 BRAF 长循环歧义）         │
-SYNC ②  │ 全体 warp 到齐（保证边画完后再上屏）                     │
-REFRESH  │ 全体 lane 写 0x0000 = 1（0→1 边沿 → 刷新；等值寄存器写 │
-        │ 多次无副作用）                                          │
-DONE     │ 全部 warp → Standby → 调度器链式启动下一帧（cfg1=0x0001）│
-        └───────────────────────────────────────────────────┘
-```
+- **八棱锥**（`kernels/spin.asm`，v6+）：双轴旋转 + Gouraud 填充，底面平绿
+- **16 个小立方体**（`kernels/cube.asm`）：4×4 网格、每格 1 个小方块（4 大区域，每区 4 个），
+  各自单色、随帧旋转——同一管线的第二实例
+- **较早的教学/验证内核**：`tetra.asm`（最小四面体）、`tri.asm`（单三角形 Gouraud）、`tri_flat.asm`（平直着色最小样例）
 
-关键点：**一帧 ≈ 16.4k 周期**；`FRAME` 每帧 +1 → θ 每帧 5.625°（64 帧一圈）。
+所有内核都跑在同一个显示管线上：**软件光栅化 → 0x8000..0xFFFF 显存 → REFRESH 信号 → Win32 GDI 窗口**。
+没有硬件 3D 单元，一切（投影、排序、光栅、着色）都是普通整数/fp16 指令堆出来的。
 
-## 二、为什么没有 lane 级分歧
+## 2. 机器与帧模型
 
-本机 SIMT = **每 warp 一个 PC**。`BRAF` 混合分支会：跳到目标地址、只使能满足条件的 lane、
-其余 lane 在到达下一个 SYNC 前一直关闭；且本机没有 lane 级 reconvergence 标记。
-
-初版「tid0 画图、其余跳过」在此语义下画图块**永远不会被执行**（ lane0 被关闭旁路），
-导致 FB 全 0 → 黑屏（2026-12-11 定位修复）。所以 v3 的原则是：
-
-1. **warp 内 4 个 lane 永远执行相同指令**（冗余算相同结果，写同址同值，无害）；
-2. 需要「不同的活」时，**按 warp 分工**（warp 各有独立 PC，互不干扰）；
-3. 只读/写都放在全 lane 统一执行的路径上（如 FRAME++ 用 SEL 无分歧谓词，REFRESH 全员写 1）。
-
-## 三、内存布局（运行时）
-
-| 地址 | 内容 |
+| 概念 | 说明 |
 |---|---|
-| `0x0000` | 屏幕控制端口：bit0 REFRESH（0→1 上升沿 → 整屏重绘）、bit1 CLEAR（置黑）；本内核只用 bit0 |
-| `0x0001` 起 | 启动列表区：每条 6 半字 = `code, next, grid_x, grid_y, block_x, block_y`；`spin` 自链（`next = 0x0001`） |
-| `.DATA` 区 | `VT`（9 顶点 fp16：底面正八边形 y=-40、R=44 + 顶点 (0,48,0)）、`COSTAB/SINTAB`（θ = i·2π/64，i∈[0,63]） |
-| 内核局部区 | `VSCR`（投影结果 8 半字）、`FRAME`（帧计数，原始整数语义） |
-| `0x8000–0xFFFF` | 显存 = 256×128 RGB565，`addr = 0x8000 \| (x<<7) \| y`，y<128 |
+| 线程数 | 16（grid 4×4，warp 内 2×2，tid = by*8 + bx*4 + ty*2 + tx，线性 0..15） |
+| 显示 | 256×128，RGB565，`addr = 0x8000 \| (x<<7) \| y`，y<128 |
+| 控制寄存器 | `0x0000`：bit0 = REFRESH（0→1 边沿 → 刷新上屏），bit1 = CLEAR（未用） |
+| 启动列表 | `0x0001` 起 6 个半字：`code, next, grid_x, grid_y, block_x, block_y` |
+| 自链 | 两个内核的 `next_kernel` 都指向自己 → 每帧自动重启，`FRAME` 计数驱动动画 |
+| 帧 = 一次 kernel 启动 | 一帧 = 1 次启动，跑完 FRAME++ 再次 self-launch |
 
-`.CONFIG` 声明 grid 4×4 / warp 2×2，但**实际派发范围由 `cfg4/cfg5`（=block 上限 1,1）决定**，
-恒为 2×2 = 4 个 block = 4 个 warp = 16 线程（kernel 的 tid 公式按此设计）。
+帧内顺序（spin / cube 相同）：
 
-## 四、文件
+```
+ CLEAR(16线程协作写 0x8000..0xFFFF，每线程 2048 个半字，步长 16)
+ → 0x0000 = 0              ；重臂 REFRESH（0→1 边沿才生效）
+ → FRAME++（仅 tid==0，SEL + 条件执行，其余 tid 加 0）
+ → 投影（各 warp 冗余算出相同的 sx/sy，无分歧）
+ → 面 z 和降序（插入排序，全部 lane 冗余）
+ → 逐面画（边插值式两次 Gouraud + span + RGB565 打包）
+ → 每面结束一次 SYNC（保证画家算法顺序远→近）
+ → 全部画完后一次 0x0000 = 1（REFRESH）→ DONE
+```
 
-- `kernels/spin.asm` —— 当前内核（v5，八棱锥 + 双轴旋转）
-- `kernels/tetra.asm` —— v1 静态线框内核，**仍是 tid0 分歧写法，存在同款分歧问题（未修）**
-- `spin.hex` / `tetra.hex` —— 汇编产物（`.gitignore` 不入库；hex 会随源码改动需重新汇编）
+## 3. 投影（fp16，RNE）
 
-## 五、构建 / 运行
+- 旋转角由帧号给出，走 LUT（`COSTAB/SINTAB`，64 项 fp16，θ=i·2π/64）：
+  - Y 轴：`θ = (frame>>1) & 63`（每 2 帧 1 步）
+  - X 轴：`φ = (frame>>2) & 63`（每 4 帧 1 步）
+- 每个顶点：`x' = x·cosθ + z·sinθ`，`y' = y·cosφ − z₁·sinφ`（z₁ = z·cosθ − x·sinθ），全部 fp16
+- 投影为正交投影：`sx = 128 + f2i(x')`，`sy = 64 − f2i(y')`（屏幕 y 向下为正，`OY=64`，`OX=128`）
+- `f2i` = `HCVT(F2I)`，round-to-nearest-even
+- 每个顶点带一个 z：`z = f2i(z₂) + 64`（+64 偏置使其**非负**，供后面整数画家排序直接用 16 位有符号减法比较）
+
+**立方体平移**：cube.asm 在 fp16 域把 `(tx, ty)` 加进旋转结果之后再 `f2i`，`OFFTAB` 里 16 个 `(tx,ty)`（fp16，世界坐标、屏幕 y 向上为正）。
+
+## 4. 光栅化（每面）
+
+顶点按 y 升序重排为 A(yA)/B(yB)/C(yC)（yA ≤ yB ≤ yC）：
+
+1. **边参数**（fp16）：`invDy = HRECIP(yB−yA)` 等；`step = (x1−x0) × invDy`（直接乘，不再累计）
+2. **两条边**：左边 = AB（row < yB）或 BC（row ≥ yB）；右边恒为 AC
+3. **每行**：`xfL = xA + (row−yA)·stepAB`（或 `xB + (row−yB)·stepBC`）、`xfR = xA + (row−yA)·stepAC`——每行直接算，不跨行累计（fp16 加法误差不累积）
+4. `f2i` 得整数端点；`xiL > xiR` 时交换（并连带交换左右端点色，保证换风向时颜色仍贴屏幕左右）
+5. `span = xiR − xiL`，span == 0 的行跳过；`invSpan = 1/span`
+6. **Gouraud**：端点色沿边 fp16 插值得本行左右色 cL/cR；行内 `c = cL + (cR − cL)·t`，t 从 0 按 `invSpan` 每像素累加
+7. 打包 RGB565（每通道 HCVT 取整），`ST` 到 `0x8000|(x<<7)|y`
+
+**面排序（画家算法）**：每面 `z = Σ zᵢ`（int16 加法回绕），14 或 12 面做插入排序（lane 冗余），从远到近逐面画。不做面内剔除，凸体/不相交体即正确。
+
+## 5. 两个内核的差异
+
+| | spin.asm | cube.asm |
+|---|---|---|
+| 顶点数 | 9（V0..V8：环 8 + 锥顶） | 8/cube × 16，共享 VTAB |
+| 面数 | 14（8 侧面 Gouraud，6 底面平绿 0x07e0） | 12/cube × 16 |
+| 颜色 | 顶点色（RGB565 → fp16 三通道） | 每 cube `CTAB[i]` 单色，广播到 VSCR 4 槽 |
+| 平移 | 无（原点旋转） | `OFFTAB` 16 个 `(tx,ty)`，fp16 预加再投影 |
+| 排序 | 全 14 面一把排 | 每 cube 内 12 面各自排序（cube 间不相交，无需全局排序） |
+| 帧更新 | frame>>1 / frame>>2 | 同上 |
+
+spin 的旋转角速度相对 v6 翻倍（θ: `frame>>1`，φ: `frame>>2`）。
+
+## 6. 显存/局部存储布局
+
+- **`.DATA`（全局）**：VTAB/VT（顶点）、FACETAB（面索引绝对地址，`LDR` 直接读得到顶点地址，无需基址运算）、COSTAB/SINTAB、（cube）OFFTAB/CTAB
+- **`.kernel` 局部静态区**：`VSCR`（每顶点 `sx,sy,z,color` 共 4×n 半字，本帧重写）、`SCR`（512 半字工作区：`0..11/12`=SZ、`16..27`=SRC、`60`=面循环 k、`64..72`=xf/step/invDy、`73`=addrEnd、`76..78`=cR 暂存、`80..88`=CCOL、`90/91`=yA/yC、`92`=换边标志；cube 另用 `94..97`=cube 序号/平移/颜色），`FRAME`（帧计数，原始整数语义）
+
+## 7. 验证方法
+
+模拟器是 ISA 级逐位符号执行器（fp16 走 numpy 语义），不跑真机也能逐像素对比：
 
 ```bash
-# 1) 汇编（用 Rust 版；py 版对宏标签有已知问题，勿用）
+python assembler/py/assembler.py render3d/kernels/cube.asm render3d/cube.hex
 cd assembler
-cargo run --release -- ..\render3d\kernels\spin.asm ..\render3d\spin.hex
-
-# 2) 运行（窗口模式；关窗即退出）
-cargo run --release -- run render3d\spin.hex
-# 默认最大周期 1,000,000（≈60 帧，跑完停在最后一帧）；
-# 想看别的姿态可换更大/更小的值：cargo run --release -- run render3d\spin.hex 400000
+python verify_full.py 0 1 2 ...     # spin：sim vs Python 参考模型，逐像素对比，差异=0
+python verify_cubes.py 0 1 2 9 63   # cube：同上
 ```
 
-- `--cfg-base` 默认即 `0x0001`（启动列表固定从地址 1 起），通常不用传。
-- 注意：`run` 模式没有帧率锁定，全速跑完即停；想"持续动画"需要额外加呈现节流（窗口侧改 ~16ms sleep，未做）。
-- `tetra.asm` 同理用 `--cfg-base 1`。
+输出如 `frame0=0 帧号=1 指令=853821 参考像素=8096 模拟器非零=8096 差异=0`，结尾 `PASS`。
+`frame0=N` 表示写入 FRAME 的初值（实际帧号 = N+1）。9 个角度帧全部 0 差异（2026-12）。
 
-## 六、验收与排错
+Rust 版汇编器与 Python 版逐字节一致（见 `assembler/README.md`）；`.hex` 不入库（`.gitignore`）。
 
-诊断示例（不弹窗）：
+## 8. 已知限制
 
-```bash
-cargo run --release --example spin_check -- render3d/spin.hex   # 显存非零半字数 / 行预览
-cargo run --release --example spin_trace -- render3d/spin.hex 60000   # 前 warp0 的 PC/寄存器轨迹
-```
+- **无裁剪**：顶点必须落在 256×128 内，越界会把像素写到错误地址（环绕）
+- **无 Z 缓冲**：画家算法只保证"凸体或互不相交"时正确；相交多边形会画错
+- **无背面剔除**：所有面都会画（靠排序保证最终可见性）
+- **fp16 精度**：行内插值用 HFMA 链，极端长边会有 1–2 ulp 偏差；`f2i` 取 RNE
+- **性能**：模拟器每帧约 0.85–1.2M 条指令，跑慢；真机上才是实时的
+- 只写了所需指令子集的汇编器（见 `assembler/README.md`）
 
-预期：`mem_nz` 在 100~500 量级波动（清屏→画线循环），PC 会离开清屏循环进入画图段并完成多帧。
-若仍全黑：先确认汇编/hex 是改后重汇编的，再看 `--cfg-base` 是否为 0x0001，再查 `docs/display_spec.md`。
+## 9. 相关文档
 
-| 症状 | 排查 |
-|---|---|
-| 黑屏 | 先怀疑 hex 没重汇编 / cfg-base 错；再按 spin_trace 看 PC 是否困在清屏循环 |
-| 有像素但不转 | FRAME 未递增（早期 v3 踩过：FRAME++ 误用了被宏覆写的 r5 作为 tid，θ 恒定 → 静态） |
-| 窗口不动但很快结束 | 默认 1e6 周期上限；加大周期数或看"二、"里的帧率说明 |
-| 边缺失/颜色错 | 查对应 warp 的内核分支（warp0..3 分配的边见上表）与 `VSCR` |
-
-## 七、已知限制
-
-- 无帧率锁定（CPU 全速，最终停在最后一帧）。
-- 共享顶点像素由 2 个 warp 先后写，颜色由写入顺序决定（纯视觉，无害）。
-- tid0/VSCR/FRAME/REFRESH 均整 lane 冗余——正确但不省功耗；要更省可让 4 warp 各算 1 个顶点 + 1 道 SYNC，目前不值得。
-- `tetra.asm` 未移植到 v3 写法。
+- 硬件显示规格（REFRESH/CLEAR 语义、Win32 blit）：`../docs/display_spec.md`
+- GPU 微架构 / 指令集：`../docs/ARCHITECTURE.md`、`../docs/指令集表.md`
+- 汇编器用法：`../assembler/README.md`
+- 渲染管线早期设计（已过时，仅存档）：`MODEL_FORMAT.md`、`RASTERIZER.md`
