@@ -23,3 +23,10 @@ Thumbs.db
 # Release 构建产物
 /dist
 work/
+
+# Python 缓存
+__pycache__/
+*.pyc
+
+# 视频制作工作区（本地产物，不入库）
+/video/
