@@ -91,3 +91,4 @@
 - 2026-12-11：**新增硬性规则 9**（用户裁定）——调用压缩类工具（compress / decompress / search_context / acp_status）前先按工具 schema 核对参数（先 acp_status 确认有效区间 / block ID），连续失败 2 次即停下向用户核对，禁止盲目重试陷入死循环。同步更新 docs/ARCHITECTURE.md §10 硬性规则速览。
 - 2026-12-15：gpu run 新增 --max-cycles N（0 = 无限）；[最大周期] 位置参数缺省改为**不限**（直到 done / 关窗退出），旧的缺省 1000000 不再默认限制；位置参数与 --max-cycles 同给则报错。README.md / packaging/README.md 同步。cargo check ✅。
 - 2026-12-16：render3d 文档重写——README.md 改为现役渲染管线架构说明（spin/cube/Tri Gouraud 的投影/光栅化/画家算法/验证方法）；MODEL_FORMAT.md、RASTERIZER.md 加“已被取代、仅存档”横幅。
+- 2026-12-18：**v0.1.1 发布**——自 v0.1.0 以来：`gpu run` 新增 `--max-cycles N`（0 = 无限）且缺省改为不限周期；显示屏 REFRESH 拷图按显存列优先映射转置行主序；bresenham 终点补画；render3d 新增 cube16 内核（16 立方体 4×4 网格旋转）、tri Gouraud 双阶段插值 + tri.asm BC 边寄存器 bug 修复、spin 逐行直接算去累加；render3d README 重写为现役渲染管线架构文档；新增硬性规则 8/9；dist 重新打包（gpu-v0.1.1-windows-x64.zip）。

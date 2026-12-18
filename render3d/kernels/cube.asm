@@ -1,10 +1,13 @@
 // render3d / kernels/cube.asm — 16 个小立方体（4×4 网格，每区 4 个），双轴旋转 + Gouraud 填充（画家算法）
-// 流程（每帧 = 一次 kernel 启动，next_kernel=spin 自链）：
+// 着色：每个面专属基色（FACETCOL，按 FACETAB 面序，-Z/+Z/-X/+X/-Y/+Y 共 6 色、每面两三角共色），
+//       顶点亮度按世界 y 分两档（LUM：上顶点 1.0 / 下顶点 0.625），逐面写 VSCR 颜色槽后走 Gouraud
+//       插值 → 每个面自上而下平滑明暗渐变（" sky 光照"）
+// 流程（每帧 = 一次 kernel 启动，next_kernel=cube 自链）：
 //   全 16 线程协作清显存 0x8000–0xFFFF
 //   → FRAME++（仅全局 tid==0）
 //   → 16 个立方体按 OFFTAB 顺序串行处理（互不重叠，无需跨方块排序）：
 //      投影 8 顶点（平移在 fp16 域加入旋转结果，再 f2i 投影）→ sx = OX + f2i(x1+tx)，sy = OY − f2i(y2+ty)
-//      每个立方体单色（CTAB），颜色写入 VSCR 8 个槽位
+//      逐面确定基色（FACETCOL[f]）并写 VSCR 3 个顶点颜色槽（顶点亮度查 LUM）
 //      12 个面按 z 之和降序排序（插入排序，lane 冗余）→ 逐面 Gouraud 填充
 //   → 每面结束一次 SYNC（保证画家顺序远→近）
 //   → 全部 16 个画完后一次性 REFRESH，DONE
@@ -64,6 +67,61 @@
     LDI r14 \(so2)
     STR r7 r13 r14      // VSCR[so+2] = z（带 +64 偏置）
 
+// ===== 宏：本面着色 —— FACETCOL[f] 基色 × LUM[顶点高档] → 写 VSCR 颜色槽 3 号位 =====
+// 入参：f = 面序号（在 r9，不破坏）；r10 = 面基色（RGB565）
+// LUM 下标 = (vidx>>1)&1：vidx bit1=1 ⇒ 上顶点（y=+11，亮）；否则底顶点（暗）
+// 通道按 fp16 乘后 F2I（RNE）重新打包；r8 为打包结果的暂存；不触碰 r9/r10
+.macro _FCOL_(o)
+    LDI r11 FACETAB
+    LDI r14 3
+    MUL r15 r9 r14    // 3f
+    ADD r11 r11 r15
+    LDI r15 \(o)
+    ADD r11 r11 r15
+    LDR r13 r11 r0            // VT 绝对地址
+    LDI r15 V0
+    MOV r14 r13
+    SUB r14 r14 r15           // voff = vt - V0（半字）
+    LDI r12 3
+    SHR r12 r14 r12           // voff>>3 = vidx>>1
+    LDI r11 1
+    AND r12 r12 r11           // 亮度档 0/1
+    LDI r11 LUM
+    ADD r11 r11 r12
+    LDR r11 r11 r0            // factor (fp16)
+    LDI r12 11
+    SHR r15 r10 r12           // R
+    LDI r12 31
+    AND r15 r15 r12
+    HCVT r15 r15 7            // I2F
+    HFMA r15 r15 r11 r0       // R*factor
+    HCVT r15 r15 8            // F2I（RNE）
+    LDI r12 11
+    SHL r15 r15 r12
+    MOV r8 r15                // pack = R<<11
+    LDI r12 5
+    SHR r15 r10 r12           // G
+    LDI r12 63
+    AND r15 r15 r12
+    HCVT r15 r15 7
+    HFMA r15 r15 r11 r0
+    HCVT r15 r15 8
+    LDI r12 5
+    SHL r15 r15 r12
+    OR r8 r8 r15              // pack |= G<<5
+    LDI r12 31
+    AND r15 r10 r12           // B
+    HCVT r15 r15 7
+    HFMA r15 r15 r11 r0
+    HCVT r15 r15 8
+    OR r8 r8 r15              // pack |= B
+    LDI r15 VSCR
+    MOV r12 r14               // voff
+    ADD r12 r12 r15
+    LDI r15 3
+    ADD r12 r12 r15
+    STR r8 r12 r0             // VSCR[voff+3] = 本顶点颜色
+
 .DATA
 // 立方体单元顶点（fp16，y 向上；VT 与 spin 不同）：半边长 11；0:(-,-,-) 1:(+,-,-) 2:(+,+,-) 3:(-,+,-)
 // 4:(-,-,+) 5:(+,-,+) 6:(+,+,+) 7:(-,+,+)
@@ -81,11 +139,10 @@ OFFTAB: .half -54.0, 45.0, -18.0, 45.0, 18.0, 45.0, 54.0, 45.0
         .half -54.0, 15.0, -18.0, 15.0, 18.0, 15.0, 54.0, 15.0
         .half -54.0, -15.0, -18.0, -15.0, 18.0, -15.0, 54.0, -15.0
         .half -54.0, -45.0, -18.0, -45.0, 18.0, -45.0, 54.0, -45.0
-// 16 个方块颜色（RGB565，行主序 y=45→-45）
-CTAB: .half 0xF800, 0xFD20, 0xFFE0, 0xAFE0
-      .half 0x07E0, 0x06F0, 0x07FF, 0x05BF
-      .half 0x001F, 0x3D1F, 0x7A1F, 0xB01F
-      .half 0xDF1F, 0xF81F, 0xFF5F, 0xFFFF
+// 12 个面的基色（RGB565，顺序同 FACETAB：-Z×2、+Z×2、-X×2、+X×2、-Y×2、+Y×2），同一面的两个三角形共用基色
+FACETCOL: .half 0x07FF, 0x07FF, 0xF800, 0xF800, 0x07E0, 0x07E0, 0xF81F, 0xF81F, 0x001F, 0x001F, 0xFFE0, 0xFFE0
+// 顶点亮度档（fp16）：下标 = (vidx>>1)&1；0 = 底点暗 0.625，1 = 顶点亮 1.0（fp16 可精确表示）
+LUM: .half 0.625, 1.0
 FACETAB: .half V0, V2, V1, V0, V3, V2, V4, V5, V6, V4, V6, V7, V0, V3, V7, V0, V7, V4, V1, V2, V6, V1, V6, V5, V0, V1, V5, V0, V5, V4, V3, V2, V6, V3, V6, V7
 // cos/sin LUT，θ = i * 2π/64，i = frame & 63（fp16，由 numpy float16 取整）
 COSTAB: .half 1.0, 0.9951171875, 0.98095703125, 0.95703125, 0.923828125, 0.8818359375, 0.83154296875, 0.77294921875, 0.70703125, 0.63427734375, 0.5556640625, 0.471435546875, 0.382568359375, 0.290283203125, 0.195068359375, 0.0980224609375, 0.0, -0.0980224609375, -0.195068359375, -0.290283203125, -0.382568359375, -0.471435546875, -0.5556640625, -0.63427734375, -0.70703125, -0.77294921875, -0.83154296875, -0.8818359375, -0.923828125, -0.95703125, -0.98095703125, -0.9951171875, -1.0, -0.9951171875, -0.98095703125, -0.95703125, -0.923828125, -0.8818359375, -0.83154296875, -0.77294921875, -0.70703125, -0.63427734375, -0.5556640625, -0.471435546875, -0.382568359375, -0.290283203125, -0.195068359375, -0.0980224609375, -0.0, 0.0980224609375, 0.195068359375, 0.290283203125, 0.382568359375, 0.471435546875, 0.5556640625, 0.63427734375, 0.70703125, 0.77294921875, 0.83154296875, 0.8818359375, 0.923828125, 0.95703125, 0.98095703125, 0.9951171875
@@ -159,18 +216,17 @@ CUBE_LOOP:
     // ---- 每个 warp 冗余算投影（16 个线程算出相同的 sx/sy，无分歧）----
     LDI r13 FRAME
     LDR r9 r13 r0        // frame（raw bits，整数语义）
-    LDI r14 1
-    SHR r10 r9 r14       // frame >> 1
+    MOV r10 r9           // idx1 = frame（Y 轴：每帧转一步，原 >>1 提速一倍）
     LDI r14 63
-    AND r10 r10 r14      // idx1 = (frame>>1) & 63（Y 轴，每 2 帧转一步）
+    AND r10 r10 r14      // idx1 &= 63
     LDI r13 COSTAB
     LDR r3 r13 r10       // cosθ
     LDI r13 SINTAB
     LDR r4 r13 r10       // sinθ
-    LDI r14 2
-    SHR r10 r9 r14       // frame >> 2
+    LDI r14 1
+    SHR r10 r9 r14       // frame >> 1
     LDI r14 63
-    AND r10 r10 r14      // idx2 = (frame>>2) & 63（X 轴，每 4 帧转一步）
+    AND r10 r10 r14      // idx2 = (frame>>1) & 63（X 轴，每 2 帧转一步，原 frame>>2 提速一倍）
     LDI r13 COSTAB
     LDR r1 r13 r10       // cosφ
     LDI r13 SINTAB
@@ -195,10 +251,6 @@ CUBE_LOOP:
     STR r11 r15 r14              // SCR[95] = tx
     LDI r14 96
     STR r12 r15 r14              // SCR[96] = ty
-    LDI r10 CTAB
-    LDR r11 r10 r9               // color = CTAB[i]
-    LDI r14 97
-    STR r11 r15 r14              // SCR[97] = color
     LDI r11 OX
     LDI r12 OY
     // ---- 投影 8 个顶点（含平移，fp16 加在旋转结果上）----
@@ -210,28 +262,6 @@ CUBE_LOOP:
     _rot_pt_(20, 21, 22, 20, 21, 22) // v5
     _rot_pt_(24, 25, 26, 24, 25, 26) // v6
     _rot_pt_(28, 29, 30, 28, 29, 30) // v7
-    // ---- 写 cube 颜色到 VSCR[3,7,...,31] ----
-    LDI r15 SCR
-    LDI r14 97
-    LDR r9 r15 r14               // cube 颜色
-    LDI r13 VSCR
-    LDI r14 3
-    STR r9 r13 r14
-    LDI r14 7
-    STR r9 r13 r14
-    LDI r14 11
-    STR r9 r13 r14
-    LDI r14 15
-    STR r9 r13 r14
-    LDI r14 19
-    STR r9 r13 r14
-    LDI r14 23
-    STR r9 r13 r14
-    LDI r14 27
-    STR r9 r13 r14
-    LDI r14 31
-    STR r9 r13 r14
-
     // ================ 画家算法（本 cube 的 12 个面，z 从远到近）================
     // SCR 布局：0..11 = 每面 z 之和 SZ；16..27 = 面序 SRC（排序后）；60 = 面循环计数
     LDI r13 SCR
@@ -371,6 +401,12 @@ FACE_LOOP:
     ADD r11 r11 r12              // SCR+16
     ADD r11 r11 r15              // +k
     LDR r9 r11 r0                // f
+    // 本面着色：FACETCOL[f] 基色 × LUM 顶点亮度 → VSCR 颜色槽（顶点色供 Gouraud 插值）
+    LDI r11 FACETCOL
+    LDR r10 r11 r9               // r10 = 面基色（RGB565）
+    _FCOL_(0)
+    _FCOL_(1)
+    _FCOL_(2)
     // 三个顶点索引
     LDI r11 FACETAB
     LDI r15 3
@@ -462,7 +498,7 @@ FS01B_D:
     // SCR 布局：60=k，64-66 xfAB/xfBC/xfAC，67-69 stepAB/stepBC/stepAC，
     //             70-72 invDyAB/AC/BC，73 adrEnd，74-76(空)，76-78 cR 暂存，
     //             80-88 CCOL(sorted A.R..C.B)，90/91 = yA/yC，
-    //             94 = 当前 cube 序号，95/96 = 平移 tx/ty（fp16），97 = 当前 cube 颜色
+    //             94 = 当前 cube 序号，95/96 = 平移 tx/ty（fp16）（97 弃用：现按面着色）
     LDI r15 SCR
     LDI r14 90
     STR r2 r15 r14               // SCR[90] = yA

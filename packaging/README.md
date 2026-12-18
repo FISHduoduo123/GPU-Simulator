@@ -1,4 +1,4 @@
-# GPU 模拟器 · 预编译包（gpu-v0.1.0-windows-x64）
+# GPU 模拟器 · 预编译包（gpu-v0.1.1-windows-x64）
 
 本压缩包为 **Windows x64 预编译版本**，仅含：
 

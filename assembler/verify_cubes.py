@@ -18,7 +18,7 @@ def hrec(x):
 SPEC = importlib.util.spec_from_file_location(
     "sim3d", r"D:\\Codes\\GPU\\tools\\sim3d.py")
 
-FRAME = 0x031F
+FRAME = 0x031D  # label address of FRAME in current cube.asm (update after kernel edits; see assembler label table)
 
 # 立方体单元顶点（与 cube.asm VTAB 一致）
 VTAB = [(-11.0, -11.0, -11.0), ( 11.0, -11.0, -11.0),
@@ -28,17 +28,15 @@ VTAB = [(-11.0, -11.0, -11.0), ( 11.0, -11.0, -11.0),
 # 12 个面（与 FACETAB 顺序一致）
 FACES = [(0,2,1),(0,3,2),(4,5,6),(4,6,7),(0,3,7),(0,7,4),
          (1,2,6),(1,6,5),(0,1,5),(0,5,4),(3,2,6),(3,6,7)]
-# 16 个方块：行主序 y=45..-45，行内 x=-54,-18,18,54
+# 16 个方块：行主序 y=45..-45，行内 x=-54,-18,18,54（现每面不同基色，与 cube.asm FACETCOL 一致）
 _XS = [-54.0, -18.0, 18.0, 54.0]
 _YS = [45.0, 15.0, -15.0, -45.0]
-_COLS = [0xF800, 0xFD20, 0xFFE0, 0xAFE0,
-         0x07E0, 0x06F0, 0x07FF, 0x05BF,
-         0x001F, 0x3D1F, 0x7A1F, 0xB01F,
-         0xDF1F, 0xF81F, 0xFF5F, 0xFFFF]
-CUBES = []
-for _y_i, _y in enumerate(_YS):
-    for _x_i, _x in enumerate(_XS):
-        CUBES.append((f16(_x), f16(_y), _COLS[_y_i * 4 + _x_i]))
+CUBES = [(f16(x), f16(_y), 0) for _y in _YS for x in _XS]
+# 12 个面的基色（FACETAB 面序：-Z×2、+Z×2、-X×2、+X×2、-Y×2、+Y×2）
+FACECOL = [0x07FF, 0x07FF, 0xF800, 0xF800, 0x07E0, 0x07E0,
+           0xF81F, 0xF81F, 0x001F, 0x001F, 0xFFE0, 0xFFE0]
+# 顶点亮度档：下标 = (vidx>>1)&1；0 = 底点暗 0.625，1 = 顶点亮 1.0
+LUM = [0.625, 1.0]
 
 def cos_lut(i):
     return f16(np.cos(2.0 * np.pi * i / 64.0))
@@ -76,47 +74,66 @@ def rotate_project(v, tx, ty, ct, st, cp, sp):
 
 def render_ref(frame0):
     """参考模型：逐立方体串行（与内核顺序一致），每立方体内 12 面画家排序，单色填充"""
-    ct = cos_lut((frame0 >> 1) & 63); st = sin_lut((frame0 >> 1) & 63)
-    cp = cos_lut((frame0 >> 2) & 63); sp = sin_lut((frame0 >> 2) & 63)
+    ct = cos_lut(frame0 & 63); st = sin_lut(frame0 & 63)
+    cp = cos_lut((frame0 >> 1) & 63); sp = sin_lut((frame0 >> 1) & 63)
     fb = {}
 
     def unpack(c):
         return [f16((c >> 11) & 31), f16((c >> 5) & 63), f16(c & 31)]
 
-    for ci, (tx, ty, color) in enumerate(CUBES):
+    def scale_color(c, vidx):
+        # 与内核 _FCOL_ 一致：通道 × LUM[(vidx>>1)&1]（fp16），F2I(RNE)
+        f = f16(LUM[(vidx >> 1) & 1])
+        return [f16(f2i(f16(f16(ch) * f))) for ch in unpack(c)]
+
+    for ci, (tx, ty, _color) in enumerate(CUBES):
         verts = [rotate_project(v, tx, ty, ct, st, cp, sp) for v in VTAB]
         zsum = [sum(verts[i][2] for i in f) for f in FACES]
         order = sorted(range(len(FACES)), key=lambda i: -zsum[i])  # 稳定
-        cA = unpack(color)
+        # 各面 3 顶点颜色：面基色 × 顶点亮度档
+        face_vcol = [[scale_color(FACECOL[fi], vi) for vi in FACES[fi]] for fi in range(12)]
         for fi in order:
             f = FACES[fi]
             pts = [verts[i] for i in f]
+            cols = [face_vcol[fi][j] for j in range(3)]
             idx = sorted(range(3), key=lambda i: pts[i][1])
             A, B, C = (pts[idx[0]], pts[idx[1]], pts[idx[2]])
+            cA, cB, cC = (cols[idx[0]], cols[idx[1]], cols[idx[2]])
             yA, yB, yC = A[1], B[1], C[1]
             xA, xB, xC = A[0], B[0], C[0]
-            cBuy = cA  # 立方体单色：三点同色
             dyAB = yB - yA; dyAC = yC - yA; dyBC = yC - yB
             invAB = hrec(f16(dyAB)); invAC = hrec(f16(dyAC)); invBC = hrec(f16(dyBC))
             stepAB = f16(f16(xB - xA) * invAB)
             stepAC = f16(f16(xC - xA) * invAC)
             stepBC = f16(f16(xC - xB) * invBC)
+
+            def lerp(c0, c1, t):
+                # 与内核一致：HSUB 后 HFMA（单次舍入）
+                return [fma(f16(c1[i] - c0[i]), t, c0[i]) for i in range(3)]
+
             for row in range(yA, yC):
                 tA = f16(row - yA)
-                # 单色 → 左右端点色相同，线性插值恒等于同色
-                cL = cR = list(cA)
                 if row < yB:
                     xfL = fma(tA, stepAB, f16(xA))
+                    cL = lerp(cA, cB, fma(tA, invAB, f16(0)))
                 else:
-                    xfL = fma(f16(row - yB), stepBC, f16(xB))
+                    tB = f16(row - yB)
+                    xfL = fma(tB, stepBC, f16(xB))
+                    cL = lerp(cB, cC, fma(tB, invBC, f16(0)))
                 xfR = fma(tA, stepAC, f16(xA))
+                cR = lerp(cA, cC, fma(tA, invAC, f16(0)))
                 xiL, xiR = f2i(xfL), f2i(xfR)
                 if xiL > xiR:
                     xiL, xiR = xiR, xiL
+                    cL, cR = cR, cL
+                dc = [f16(cR[i] - cL[i]) for i in range(3)]
+                invSpan = hrec(f16(xiR - xiL)) if xiR != xiL else f16(0)
+                t = f16(0)
                 for xi in range(xiL, xiR + 1):
-                    col = cL
+                    col = [fma(dc[i], t, cL[i]) for i in range(3)]
                     fb[(0x8000 | (xi << 7) | (row & 0x7F)) & 0xFFFF] = \
                         (f2i(col[0]) << 11) | (f2i(col[1]) << 5) | f2i(col[2])
+                    t = f16(t + invSpan)
     return fb
 
 def check(frame0):

@@ -21,7 +21,7 @@
 
 ### 方式一：直接使用预编译 exe（Release 附件）
 
-1. 下载 `gpu-v0.1.0-windows-x64.zip` 并解压，得到 `gpu.exe`。
+1. 下载 `gpu-v0.1.1-windows-x64.zip` 并解压，得到 `gpu.exe`。
 2. 在 exe 所在目录打开 PowerShell / 终端。**PowerShell 默认不从「当前目录」找可执行文件，需加 `.\` 前缀**：
 
    ```powershell

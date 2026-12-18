@@ -71,8 +71,8 @@ cargo run --release -- run render3d/tri_flat.hex
 ## 4. 投影（fp16，RNE）
 
 - 旋转角由帧号给出，走 LUT（`COSTAB/SINTAB`，64 项 fp16，θ=i·2π/64）：
-  - Y 轴：`θ = (frame>>1) & 63`（每 2 帧 1 步）
-  - X 轴：`φ = (frame>>2) & 63`（每 4 帧 1 步）
+  - Y 轴：`θ = frame & 63`（每帧 1 步）
+  - X 轴：`φ = (frame>>1) & 63`（每 2 帧 1 步）
 - 每个顶点：`x' = x·cosθ + z·sinθ`，`y' = y·cosφ − z₁·sinφ`（z₁ = z·cosθ − x·sinθ），全部 fp16
 - 投影为正交投影：`sx = 128 + f2i(x')`，`sy = 64 − f2i(y')`（屏幕 y 向下为正，`OY=64`，`OX=128`）
 - `f2i` = `HCVT(F2I)`，round-to-nearest-even
@@ -100,17 +100,17 @@ cargo run --release -- run render3d/tri_flat.hex
 |---|---|---|
 | 顶点数 | 9（V0..V8：环 8 + 锥顶） | 8/cube × 16，共享 VTAB |
 | 面数 | 14（8 侧面 Gouraud，6 底面平绿 0x07e0） | 12/cube × 16 |
-| 颜色 | 顶点色（RGB565 → fp16 三通道） | 每 cube `CTAB[i]` 单色，广播到 VSCR 4 槽 |
+| 颜色 | 顶点色（RGB565 → fp16 三通道） | 每面 `FACETCOL[f]` 基色（-Z 青 / +Z 红 / -X 绿 / +X 品红 / -Y 深蓝 / +Y 黄）× 顶点亮度 `LUM`（上顶点 1.0 / 下顶点 0.625），逐面写 VSCR 3 槽后 Gouraud 插值 → 平滑明暗渐变 |
 | 平移 | 无（原点旋转） | `OFFTAB` 16 个 `(tx,ty)`，fp16 预加再投影 |
 | 排序 | 全 14 面一把排 | 每 cube 内 12 面各自排序（cube 间不相交，无需全局排序） |
-| 帧更新 | frame>>1 / frame>>2 | 同上 |
+| 帧更新 | cube：`frame` / `frame>>1` | spin：同 cube |
 
 spin 的旋转角速度相对 v6 翻倍（θ: `frame>>1`，φ: `frame>>2`）。
 
 ## 7. 显存/局部存储布局
 
-- **`.DATA`（全局）**：VTAB/VT（顶点）、FACETAB（面索引绝对地址，`LDR` 直接读得到顶点地址，无需基址运算）、COSTAB/SINTAB、（cube）OFFTAB/CTAB
-- **`.kernel` 局部静态区**：`VSCR`（每顶点 `sx,sy,z,color` 共 4×n 半字，本帧重写）、`SCR`（512 半字工作区：`0..11/12`=SZ、`16..27`=SRC、`60`=面循环 k、`64..72`=xf/step/invDy、`73`=addrEnd、`76..78`=cR 暂存、`80..88`=CCOL、`90/91`=yA/yC、`92`=换边标志；cube 另用 `94..97`=cube 序号/平移/颜色），`FRAME`（帧计数，原始整数语义）
+- **`.DATA`（全局）**：VTAB/VT（顶点）、FACETAB（面索引绝对地址，`LDR` 直接读得到顶点地址，无需基址运算）、FACETCOL/LUM（cube 面基色表、顶点亮度档）、COSTAB/SINTAB、（cube）OFFTAB（OFFTAB 按面序）
+- **`.kernel` 局部静态区**：`VSCR`（每顶点 `sx,sy,z,color` 共 4×n 半字，本帧重写）、`SCR`（512 半字工作区：`0..11/12`=SZ、`16..27`=SRC、`60`=面循环 k、`64..72`=xf/step/invDy、`73`=addrEnd、`76..78`=cR 暂存、`80..88`=CCOL、`90/91`=yA/yC、`92`=换边标志；cube 另用 `94`=cube 序号、`95/96`=tx/ty），`FRAME`（帧计数，原始整数语义）
 
 ## 8. 验证方法
 
@@ -121,6 +121,8 @@ python assembler/py/assembler.py render3d/kernels/cube.asm render3d/cube.hex
 cd assembler
 python verify_full.py 0 1 2 ...     # spin：sim vs Python 参考模型，逐像素对比，差异=0
 python verify_cubes.py 0 1 2 9 63   # cube：同上
+# 注：verify_cubes.py 内 FRAME 的绝对地址写死（当前 0x031D）；改动 cube.asm 代码使 FRAME 偏移后需用汇编器输出的
+# 符号表更新该常量，否则会往错误地址写初值、得到看似不一致的帧
 ```
 
 输出如 `frame0=0 帧号=1 指令=853821 参考像素=8096 模拟器非零=8096 差异=0`，结尾 `PASS`。
