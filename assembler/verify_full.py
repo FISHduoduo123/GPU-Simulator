@@ -19,7 +19,7 @@ def hrec(x):
     return f16(1.0) / x if x != 0 else f16(np.inf)
 
 SPEC = importlib.util.spec_from_file_location(
-    "sim3d", r"D:\Codes\GPU\tools\sim3d.py")
+    "sim3d", r"D:\Codes\GPU\assembler\sim3d.py")
 
 VSCR = 0x00D5
 FRAME = 0x02F9

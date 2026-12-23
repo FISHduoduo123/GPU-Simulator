@@ -3,7 +3,7 @@
 //       再行插值（每行内 t 从 0 累加 1/span，c = cL + (cR-cL)*t，RGB565 写 FB）。
 // 顶点（屏幕坐标，整数）：v0(32,110) 红  v1(224,110) 绿  v2(128,16) 蓝
 // 运行：gpu run tri.hex        （默认 100 万周期上限足够）
-// 校验：cargo run --release --example fb_ascii -- render3d/tri.hex 500000
+// 校验：gpu run tri.hex 后观察窗口/显存（render3d 文档 §8）
 .DEFINE
 .define F2I 8
 

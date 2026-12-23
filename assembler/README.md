@@ -243,6 +243,7 @@ assembler/
 ├── README.md
 ├── src/main.rs        # Rust 全部源码（单文件 + 内联测试）
 ├── py/assembler.py    # Python 版（纯标准库，与 Rust 版对拍一致）
+├── sim3d.py           # 极简 Python ISA 解释器（render3d 内核验证用，verify_*.py / edge_check.py 加载）
 └── examples/          # bresenham.asm（画线）/ display_test.asm（RGB 四色条）/ gpu_core.inc（.define 宏头）/ compile.bat（拖拽编译脚本，§1.1）
 ```
 

@@ -16,7 +16,7 @@ def hrec(x):
     return f16(1.0) / x if x != 0 else f16(np.inf)
 
 SPEC = importlib.util.spec_from_file_location(
-    "sim3d", r"D:\\Codes\\GPU\\tools\\sim3d.py")
+    "sim3d", r"D:\\Codes\\GPU\\assembler\\sim3d.py")
 
 FRAME = 0x031D  # label address of FRAME in current cube.asm (update after kernel edits; see assembler label table)
 
