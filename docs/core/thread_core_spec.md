@@ -149,7 +149,7 @@
 - SYNC 的阻塞/栅栏语义：**已实现**——执行 SYNC 的 warp 进入 freeze（PC 进位到 SYNC 下一条并冻结）、置 `sync_req`、en 关闭；**所有 Work 槽位到齐后同一拍**解冻（`src/gpu.rs` 第 8 步），从 SYNC 下一条继续取指。
 - 标志端口 valid 位的精确语义：**已定**——`flags_valid=1` 仅当本拍执行了比较类指令（int 标志由 SUB/CMP、float 由 HSUB/HCMP 刷新），否则 0；且不参与 BRU 决策（BRAF 直接读标志寄存器电平），当前无其他消费者。
 - MOV type=0010（warp_id）来源：**每个 warp 写死的固定编号**（2D 编号，x 高8/y 低8，4 核共享；**2026-12-02 起由槽位本地常量提供、不走端口、不再由调度器下发**；替代此前「写死→调度器分配」）。
-- 对外接口形态、运行方式、验收标准（项目级，见 `docs/open_items.md` E1–E3）。
+- 项目级（已定 2026-12-24：E1 Rust 库 API（`gpu_core` pub API）+ `gpu` CLI、E2 Windows CLI + Win32 窗口、E3 现有实测口径）——见 `docs/open_items.md` E 类。
 
 ## 5. 变更记录
 - 2026-11-23：确认内部结构、四类接口、24bit 编码、`en` 语义、单周期组合执行 + 上升沿写回、16bit 合并标志端口、访存骨架。

@@ -40,6 +40,23 @@ cargo build --release                          # 无 MSVC 时项目已内置 Min
 cargo run --release --bin gpu -- run <程序文件>   # 或这样直接跑（release，快）
 ```
 
+### 方式三：作为 Rust 库使用（`gpu_core` crate）
+
+`src/lib.rs` 导出的公开 API 即**正式对外接口**（2026-12-24 E1 裁定）：`Gpu` / `Memory` / `Framebuffer` / `Scheduler` / `Wcu` / `Warp` / `GpuSystem` / `ThreadCore` / `RegFile` / `ALU` / `FPU` / `BRU` 及 `op` / `enc` / `enc_ldi` 常量与各模块 spec 结构体。典型用法：
+
+```rust
+use gpu_core::{Gpu, Memory};
+
+let mem = Memory::new(0x10000);            // 半字数量 = 64K
+// …载入程序镜像到 mem（Memory::write）
+let mut gpu = Gpu::with_memory(mem, 0x0001); // 0x0001 = kernel 启动列表基址
+let mut out = gpu.step(true);              // start 上升沿
+while !gpu.done { out = gpu.step(false); } // 逐周期推进
+// out: cycle / running / done / warps（每 warp 的 pc、WCU 状态、使能、栅栏）/ 调度器光标
+```
+
+约定：① `run` 的 Win32 窗口只属于 CLI，库本身不开窗；② 不承诺 C ABI / 跨语言 FFI；③ 0.x 期间小版本可微调，破坏性变更会记入 `docs/CHANGELOG.md`；④ 验收口径见 `docs/open_items.md` E 类。
+
 ## 命令行
 
 ### 通用规则

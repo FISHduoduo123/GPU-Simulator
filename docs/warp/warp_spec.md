@@ -34,7 +34,7 @@
 ## 4. 已定 / 已实现
 - warp 与外部接口：**已实现（2026-12-04，design/memory-decouple 落地）**——统一内存挂在 GPU 顶层（`src/gpu.rs`），warp 不持有内存；取指（4 端口 addr=pc）与访存经 warp 内存接口出入全局控制器（[`docs/warp/warp_mem_if_spec.md`](warp_mem_if_spec.md)）。
 - warp 内访存冲突仲裁：**已实现**——同拍同地址 STR 按核 0>1>2>3 优先（低优先级静默丢弃）；同址 LDR 广播；读写同址读旧值（G10）（`src/gpu.rs`）。
-- 项目级（未定，待用户）：接口形态/运行方式/验收标准（`docs/open_items.md` E1–E3）。
+- 项目级（已定 2026-12-24：E1 Rust 库 API（`gpu_core` pub API）+ `gpu` CLI、E2 Windows CLI + Win32 窗口、E3 现有实测口径）——见 `docs/open_items.md` E 类。
 
 ## 5. 变更记录
 - 2026-11-25：创建；确认 warp 组成。

@@ -50,7 +50,7 @@
 - 读返回与统一请求的端口/信号组成：**已实现**——每核一组 Rd/Rw 端口：addr/BE/wdata + valid；读数据 16bit 同拍返回（无握手）、核内 `apply_load` 回写寄存器（`src/memory.rs`、`src/gpu.rs`）。
 - 原子同地址仲裁：**本期不实现**（C2/G12）。
 - 与全局内存控制器完整端口列表/响应时序：**已定（2026-12-03 定稿，H3/H4）并已实现**——16rw+7read 多端口、组合同周期完成、同址读旧值（G10）（见 `docs/memory/memory_spec.md` §2.5）。
-- 项目级（未定，待用户）：接口形态/运行方式/验收标准（`docs/open_items.md` E1–E3）。
+- 项目级（已定 2026-12-24：E1 Rust 库 API（`gpu_core` pub API）+ `gpu` CLI、E2 Windows CLI + Win32 窗口、E3 现有实测口径）——见 `docs/open_items.md` E 类。
 
 ## 5. 变更记录
 

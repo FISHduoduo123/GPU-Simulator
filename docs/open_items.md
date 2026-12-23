@@ -44,14 +44,14 @@
 | D7 | warp 外部输入端口 `block_x/block_y/grid_x/grid_y`(16bit) + MOV type 0011–0110 改接 | ✅ 已落码 2026-11-28（`GpuSystem::set_warp_inputs`） | `docs/warp/warp_spec.md` §2 |
 | D8 | MOV type 0010（warp_id）来源 | ✅ 已落码：warp 级端口 `warp_id`(16) 2D 编号默认 0 | `docs/warp/warp_spec.md` §2 |
 
-## E. 项目级（七维度仍悬置）
+## E. 项目级（2026-12-24 用户拍板，E1–E3 已闭环）
 
-| # | 事项 | 归属 |
-|---|---|---|
-| E1 | 对外「对应接口」具体形态 | 各 spec 的「待确认」 |
-| E2 | 运行方式 | 同上 |
-| E3 | 验收标准 | 同上 |
-| E4 | 汇编编译器（`assembler/`，另起会话开发） | `assembler/`（自带 README） |
+| # | 事项 | 结论（2026-12-24 用户确认） | 归属 |
+|---|---|---|---|
+| E1 | 对外「对应接口」具体形态 | ✅ **已定：Rust 库 API + CLI**——`gpu_core` crate 的公开 API（`src/lib.rs` 的 pub 导出：`Gpu`/`Memory`/`Framebuffer`/`Scheduler`/`Wcu`/`Warp`/`GpuSystem`/`ThreadCore` 等）为正式对外接口，`gpu` CLI（`run`/`step`）为官方前端；不承诺 C ABI / 其他语言 FFI | 本文；`README.md`；`src/lib.rs` |
+| E2 | 运行方式 | ✅ **已定：Windows CLI + Win32 窗口（现状）**——`gpu run` 开窗显示、`gpu step` 终端单步，dist 的 Windows x64 预编译 exe 分发；无头/跨平台不是本期目标 | 本文；`README.md`；`packaging/README.md` |
+| E3 | 验收标准 | ✅ **已定：现有实测口径**——`cargo check/build` 通过；汇编器产出 `.hex` → `gpu run` 跑到 `[done]` 摘要；`render3d` 的 `verify_full.py` / `verify_cubes.py` 逐像素差异=0；dist 重新打包与源码一致 | 本文；`docs/ARCHITECTURE.md` §8 |
+| E4 | 汇编编译器（`assembler/`，另起会话开发） | 持续（自带 README） | `assembler/`（自带 README） |
 
 ## F. 文档 / 代码注释待整理（审计发现，非功能缺项）
 
@@ -107,7 +107,7 @@
 **待用户细说（决定后再写）：**
 1. **H3 每端口信号组成 —— 已确认定稿（memory_spec §2.5）**；D2/H4 物理多端口 —— **已实现 2026-12-04（16rw+7read 端口化）**
 2. ~~F4 Mermaid~~ **已关闭 2026-12-09**（用户裁定 Mermaid 图删除，见 F4）；F5 `dump_xlsx.py` 已于 2026-12-06 删除（见变更记录）
-3. E1–E3 项目级接口 / 运行方式 / 验收标准
+3. ~~E1–E3 项目级接口 / 运行方式 / 验收标准~~ ✅ 已定 2026-12-24（见 §E）
 
 **已定（2026-12-03）：** SYNC（`docs/warp/sync_spec.md`，逻辑行为待模拟）。
 
@@ -147,3 +147,4 @@
 - 2026-12-07：悬置大清扫——D1/D2/H1/H5/H6 按已定/已实现核对关闭（随 spec 各章节清理同步）；模块级悬置除 BRU 溢出信号、原子仲裁外均已清空；项目级 E1–E3、F4（Mermaid）仍开放。
 - 2026-12-09：**F4 关闭**——用户裁定 Mermaid 架构图不再保留；删除 `docs/diagrams/architecture_modules.mmd`、`architecture_bru_flow.mmd`、`architecture_gpu.mmd`；README、`gpu_workflow.md`、`PROJECT_STATUS.md`、`coding_roadmap.md`、`src/system.rs` 注释中的引用同步清理；交互式 `architecture_gpu.html` / 静态 `architecture_gpu.png` 保留。至此仅剩 E1–E3 项目级悬置。
 - 2026-12-09：**docs 整理**——gpu_spec/gpu_workflow/scheduler_spec 迁入 `docs/gpu/`，全仓引用同步；删除 `docs/superpowers/`（display 渐变已完成任务的 plan/spec 归档）；README 目录树同步。
+- 2026-12-24：**E1–E3 项目级悬置闭环（用户拍板）**——E1 对外接口形态 = Rust 库 API（`gpu_core` crate 公开 API）+ `gpu` CLI 官方前端（不承诺 C ABI/FFI）；E2 运行方式 = Windows CLI + Win32 窗口（`gpu run` 开窗、`gpu step` 终端单步、dist 的 Windows x64 预编译 exe）；E3 验收标准 = 现有实测口径（`cargo check/build` 通过 + 汇编器 `.hex` → `gpu run` 跑到 `[done]` + render3d `verify_full.py`/`verify_cubes.py` 逐像素差异=0 + dist 重新打包一致）。ARCHITECTURE / PROJECT_STATUS / coding_roadmap 与各 spec 的项目级条目同步。

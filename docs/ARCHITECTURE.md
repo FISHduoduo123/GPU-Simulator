@@ -6,7 +6,7 @@
 
 - 工作区：`D:\Codes\GPU` · 远程：`FISHduoduo123/GPU-Simulator`
 - 语言/依赖：Rust，纯标准库，零第三方依赖
-- 更新日期：2026-12-18
+- 更新日期：2026-12-24
 
 ---
 
@@ -120,7 +120,7 @@
 
 - ✅ **已实现并落码**：寄存器/ALU/FPU/线程核、BRU、PC、WCU（待机/工作状态机）、全局调度器（6 寄存器 / 行列派发 / kernel 链）、全局内存控制器（16rw+7read）、warp 内存接口（同址写 0>1>2>3）、SYNC 栅栏、GPU 顶层装配、`.hex` 加载、CLI（run/step）、显存显示屏。
 - 🚫 **本期不做**：原子指令（ATADD/ATSWAP/ATCAS）、内存对齐处理、BRU 收敛/调用栈溢出信号（暂留）。
-- ❓ **悬置（待用户拍板）**：E1 对外接口形态 / E2 运行方式 / E3 验收标准（`open_items.md` E 类，仅此 3 项）。
+- ✅ **项目级已定（2026-12-24，用户拍板）**：E1 对外接口 = Rust 库 API（`gpu_core` pub API）+ `gpu` CLI；E2 运行方式 = Windows CLI + Win32 窗口；E3 验收标准 = 现有实测口径（`open_items.md` E 类）。另：SYNC 配对契约仍为调用方约定。
 
 ## 9. 新会话接手：阅读顺序
 
@@ -130,7 +130,7 @@
 4. 核与分支：[`core/thread_core_spec.md`](core/thread_core_spec.md) → [`warp/bru_spec.md`](warp/bru_spec.md) → [`warp/pc_spec.md`](warp/pc_spec.md)
 5. warp 与访存：[`warp/warp_spec.md`](warp/warp_spec.md) → [`warp/warp_mem_if_spec.md`](warp/warp_mem_if_spec.md) → [`warp/wcu_spec.md`](warp/wcu_spec.md) → [`memory/memory_spec.md`](memory/memory_spec.md) → [`memory/global_mem_controller_spec.md`](memory/global_mem_controller_spec.md)
 6. [`指令集表.md`](指令集表.md) —— 需要写/读指令时。
-7. [`open_items.md`](open_items.md) —— 当前待办（仅剩 E1–E3）；[`coding_roadmap.md`](coding_roadmap.md) —— 落码状态。
+7. [`open_items.md`](open_items.md) —— 当前待办（E1–E3 已定 2026-12-24；余 SYNC 配对契约）；[`coding_roadmap.md`](coding_roadmap.md) —— 落码状态。
 8. 动手前必读 [`PROJECT_STATUS.md`](PROJECT_STATUS.md) **§1 硬性规则**。
 
 ## 10. 硬性规则速览（详见 PROJECT_STATUS §1，2026-12-18 优化）
@@ -155,7 +155,7 @@
 | `PROJECT_STATUS.md` | 硬性规则 + 文档指针 + 工程信息（瘦身后不含变更史） |
 | `CHANGELOG.md` | 全部历史变更记录（从 PROJECT_STATUS §5 迁出） |
 | `coding_roadmap.md` | 模块↔源码↔规格映射、落码状态、测试点 |
-| `open_items.md` | 架构待办总表（A–H 分类，现仅剩 E1–E3） |
+| `open_items.md` | 架构待办总表（A–H 分类；E1–E3 已闭环，余 SYNC 配对契约） |
 | `gpu/gpu_spec.md` / `gpu/gpu_workflow.md` | GPU 顶层端口与逐周期工作流 |
 | `gpu/scheduler_spec.md` | 全局调度器：cfg 列表格式、派发、链式推进 |
 | `core/*_spec.md` | `regfile` / `alu` / `fpu` / `thread_core` |

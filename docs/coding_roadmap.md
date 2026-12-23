@@ -73,7 +73,7 @@
 - ~~H1 收尾~~ ✅ 2026-12-07 已定（派生自 G1/G3）：无独立 idle 态；start 上升沿进入工作、done 置位→停止步进；下一 start 上升沿清 done 重启；多 kernel 链在调度器内推进。
 - ~~H5/H6 残留小项~~ ✅ 2026-12-07 已闭合：H5=`start(next)` 同拍复位 `cnt_x/cnt_y` + `cfg_loaded=false`，下一周期 load_cfg；链尾 cfg1==0→done（scheduler_spec §3.2）；H6=读/写/取指组合同拍完成（G8），block 切换不存在跨拍在途读写。
 - ~~**F4**~~ ✅ **2026-12-09 关闭**：用户裁定不要 Mermaid 图，已删除 `docs/diagrams/*.mmd`（模块/BRU/GPU 顶层三张）；README/gpu_workflow/PROJECT_STATUS 引用已同步；交互式 HTML/PNG 保留。
-- **项目级**：对外接口形态、运行方式、验收标准（open_items E1–E3，仍悬置，需用户拍板）。
+- **项目级**：~~对外接口形态、运行方式、验收标准~~ ✅ 已定 2026-12-24（E1 Rust 库 API + CLI、E2 Windows CLI + Win32 窗口、E3 现有实测口径；见 open_items E 类）。
 - **E4 汇编编译器**：`assembler/` 由独立会话维护，与本仓库联动验证（如 macro_out 镜像跑整机）。
 - 完整待办与建议顺序见 `docs/open_items.md`。
 
