@@ -148,11 +148,11 @@ impl ALU {
     ///
     /// NOP（0011）与未定义 func 返回 `false`。
     pub fn writes_back(f: u8) -> bool {
-        match f & 0xF {
+        matches!(
+            f & 0xF,
             func::ADD | func::SUB_CMP | func::MUL | func::XOR | func::XNOR
-            | func::AND | func::NAND | func::OR | func::NOR | func::NOT
-            | func::SHL | func::SHR => true,
-            _ => false,
-        }
+                | func::AND | func::NAND | func::OR | func::NOR | func::NOT
+                | func::SHL | func::SHR
+        )
     }
 }

@@ -43,6 +43,12 @@ pub struct Wcu {
     pub off_mask: u8,
 }
 
+impl Default for Wcu {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Wcu {
     pub fn new() -> Self {
         Self {
@@ -125,11 +131,9 @@ pub struct Warp {
 impl Warp {
     pub fn new(warp_id: u16) -> Self {
         let mut cores = [(); NCORE].map(|_| ThreadCore::default());
-        for k in 0..NCORE {
-            let mut t = ThreadCore::default();
+        for (k, t) in cores.iter_mut().enumerate() {
             t.ctx.thread_id = warp_thread_id(k);
             t.ctx.warp_id = warp_id;
-            cores[k] = t;
         }
         Self {
             cores,
@@ -179,6 +183,12 @@ pub struct Scheduler {
     pub need_cfg: bool,
     /// 本 kernel 的 block 是否已全部派完。
     pub all_dispatched: bool,
+}
+
+impl Default for Scheduler {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl Scheduler {
@@ -329,10 +339,10 @@ impl Gpu {
     pub fn new(mem_words: usize, cfg_base: u16) -> Self {
         let mut warps: [Warp; NWARP] = [(); NWARP]
             .map(|_| Warp::new(0));
-        for k in 0..NWARP {
-            warps[k] = Warp::new(k as u16);
+        for (k, w) in warps.iter_mut().enumerate() {
+            *w = Warp::new(k as u16);
             // 预设 warp_id（二维打包：x=槽位 >> 1、y=槽位 & 1，与 thread_id 一致）。
-            for c in warps[k].cores.iter_mut() {
+            for c in w.cores.iter_mut() {
                 c.ctx.warp_id = warp_thread_id(k);
             }
         }
@@ -393,8 +403,8 @@ impl Gpu {
 
         // 2) 判断各槽位是否可派发（先判断）
         let mut standby = [false; NWARP];
-        for k in 0..NWARP {
-            standby[k] = self.warps[k].wcu.state == WcuState::Standby;
+        for (k, w) in self.warps.iter().enumerate() {
+            standby[k] = w.wcu.state == WcuState::Standby;
         }
         let base_nx = self.sched.nxt_x;
         let base_ny = self.sched.nxt_y;
@@ -461,10 +471,8 @@ impl Gpu {
         let mut instrs = [0u32; NWARP];
         let mut outs: [[CycleOut; NCORE]; NWARP] = [[CycleOut::default(); NCORE]; NWARP];
         let mut active_flags = [false; NWARP];
-        for k in 0..NWARP {
-            active_flags[k] = self.warps[k].wcu.state == WcuState::Work
-                && !self.warps[k].freeze
-                && self.warps[k].wcu.mem_en;
+        for (k, w) in self.warps.iter().enumerate() {
+            active_flags[k] = w.wcu.state == WcuState::Work && !w.freeze && w.wcu.mem_en;
         }
         let mut fetch_ports = [RdPort::default(); N_RD_PORTS];
         for k in 0..NWARP {
@@ -481,10 +489,12 @@ impl Gpu {
         for k in 0..NWARP {
             instrs[k] = if active_flags[k] { rd_f[k] >> 8 } else { 0 };
             if active_flags[k] {
-                let off = self.warps[k].wcu.off_mask;
-                for c in 0..NCORE {
-                    let en = self.warps[k].en[c] && (off >> c) & 1 == 0;
-                    outs[k][c] = self.warps[k].cores[c].cycle(en, instrs[k]);
+                let w = &mut self.warps[k];
+                let off = w.wcu.off_mask;
+                let en_arr = w.en;
+                for (c, core) in w.cores.iter_mut().enumerate() {
+                    let en = en_arr[c] && (off >> c) & 1 == 0;
+                    outs[k][c] = core.cycle(en, instrs[k]);
                 }
             }
         }
@@ -557,16 +567,15 @@ impl Gpu {
                 w.en = [false; NCORE];
             } else if active {
                 let off = w.wcu.off_mask;
-                let mut inv = [BruCoreIn::default(); NCORE];
-                for c in 0..NCORE {
+                let inv: [BruCoreIn; NCORE] = std::array::from_fn(|c| {
                     let en = w.en[c] && (off >> c) & 1 == 0;
-                    inv[c] = BruCoreIn::from_out(&outs[k][c], w.cores[c].mask_port(), en);
-                }
+                    BruCoreIn::from_out(&outs[k][c], w.cores[c].mask_port(), en)
+                });
                 let bo = w.bru.step(&inv, w.pc);
                 let mut new_en = bo.en;
-                for c in 0..NCORE {
+                for (c, flag) in new_en.iter_mut().enumerate() {
                     if (off >> c) & 1 == 1 {
-                        new_en[c] = false;
+                        *flag = false;
                     }
                 }
                 w.en = new_en;
@@ -616,8 +625,7 @@ impl Gpu {
     fn out(&self) -> GpuOut {
         let sd = (self.sched.nxt_x, self.sched.nxt_y, self.sched.cfg_loaded);
         let mut warps = [(0u16, WcuState::Standby, [false; NCORE], false); NWARP];
-        for k in 0..NWARP {
-            let w = &self.warps[k];
+        for (k, w) in self.warps.iter().enumerate() {
             warps[k] = (w.pc, w.wcu.state, w.en, w.sync_req);
         }
         GpuOut {

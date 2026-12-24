@@ -237,18 +237,14 @@ impl FPU {
                 ffunc::HFMA => f32_to_half(af * bf + cf),
                 ffunc::HMAX => f32_to_half(if af.is_nan() {
                     bf
-                } else if bf.is_nan() {
-                    af
-                } else if af >= bf {
+                } else if bf.is_nan() || af >= bf {
                     af
                 } else {
                     bf
                 }),
                 ffunc::HMIN => f32_to_half(if af.is_nan() {
                     bf
-                } else if bf.is_nan() {
-                    af
-                } else if af <= bf {
+                } else if bf.is_nan() || af <= bf {
                     af
                 } else {
                     bf

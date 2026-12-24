@@ -185,11 +185,11 @@ impl BRU {
                 let mut enabled_count = 0usize;
                 let mut sat_mask = 0u8;
                 let mut en_mask = 0u8;
-                for k in 0..4 {
+                for (k, ci) in inv.iter().enumerate() {
                     if self.en[k] {
                         enabled_count += 1;
                         en_mask |= 1 << k;
-                        if Self::cond_satisfied(inv[k].cond, inv[k].flags) {
+                        if Self::cond_satisfied(ci.cond, ci.flags) {
                             sat_mask |= 1 << k;
                         }
                     }
@@ -226,8 +226,8 @@ impl BRU {
             0x8 => {
                 if !func {
                     // BRAP：掩码=1 关闭该核心使能，然后设 PC=入口
-                    for k in 0..4 {
-                        if inv[k].mask {
+                    for (k, ci) in inv.iter().enumerate() {
+                        if ci.mask {
                             out.en[k] = false;
                         }
                     }

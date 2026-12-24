@@ -155,7 +155,7 @@ impl GpuSystem {
     /// 取指：取指读接口 `be=BE_FETCH(11)`、大端重组（`memory_spec.md` §3.5）。
     /// `instr = read32be(pc, 0b11) >> 8 = (unit[pc]<<8) | (unit[pc+1]>>8)`；越界返回 0（NOP）。
     pub fn fetch(&self) -> u32 {
-        (self.mem.read32be(self.pc as u32, BE_FETCH) >> 8) as u32
+        self.mem.read32be(self.pc as u32, BE_FETCH) >> 8
     }
 
     /// 执行一个周期。
@@ -169,8 +169,8 @@ impl GpuSystem {
 
         // 1) 四核心执行同一指令（各自按 bru.en 决定是否 NOP）
         let mut per_core = [CycleOut::default(); 4];
-        for k in 0..4 {
-            per_core[k] = self.cores[k].cycle(self.bru.en[k], instr);
+        for (k, core) in self.cores.iter_mut().enumerate() {
+            per_core[k] = core.cycle(self.bru.en[k], instr);
         }
 
         // 2) 数据访存（P0/P1/P2 排队语义待展开，当前逐核心顺序处理）
@@ -222,8 +222,8 @@ impl GpuSystem {
         self.flush = false;
         let instr = 0u32;
         let mut per_core = [CycleOut::default(); 4];
-        for k in 0..4 {
-            per_core[k] = self.cores[k].cycle(false, instr);
+        for (k, core) in self.cores.iter_mut().enumerate() {
+            per_core[k] = core.cycle(false, instr);
         }
         let halted = per_core.iter().any(|o| o.halted);
         let done = per_core.iter().any(|o| o.done);
@@ -261,8 +261,8 @@ impl GpuSystem {
             self.mem.write32(m.addr, BE_CORE, m.wdata as u32);
         }
         // 2) 读 / 原子请求
-        for k in 0..4 {
-            let o = outs[k];
+        for (k, o) in outs.iter().enumerate() {
+            let o = *o;
             let m = o.mem;
             if m.valid && m.is_read {
                 let d = (self.mem.read32(m.addr, BE_CORE) & 0xFFFF) as u16;

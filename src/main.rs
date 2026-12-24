@@ -584,11 +584,9 @@ fn run_device(args: &[String], step_mode: bool) -> ExitCode {
             println!("[达到最大周期 {}，停止]", maxcycles);
             break;
         }
-        if step_mode {
-            if !wait_next_step(&g.mem) {
-                println!("[用户退出] 已运行 {} 周期", out.cycle);
-                break;
-            }
+        if step_mode && !wait_next_step(&g.mem) {
+            println!("[用户退出] 已运行 {} 周期", out.cycle);
+            break;
         }
         out = g.step(false);
         if trace || step_mode {
@@ -739,17 +737,17 @@ fn print_gpu(g: &Gpu, o: &GpuOut) {
             let mut row: Vec<String> = vec![
                 format!("{wi}"),
                 format!("{c}"),
-                format!("{}", status_name(p.status)),
+                status_name(p.status).to_string(),
                 format!("{:X}", p.mask_port() as u8),
-                format!("0x{:04X}", p.flags_port() & 0xFFFF),
+                format!("0x{:04X}", p.flags_port()),
                 format!("0x{:04X}", p.stack_ctr),
             ];
             row.extend(regs.iter().map(|v| format!("{v:04X}")));
             r_rows.push(row);
         }
     }
-    let r_right: Vec<bool> = std::iter::repeat(false).take(6)
-        .chain(std::iter::repeat(true).take(16)).collect();
+    let r_right: Vec<bool> = std::iter::repeat_n(false, 6)
+        .chain(std::iter::repeat_n(true, 16)).collect();
 
     let target = table_total(&g_header, &g_rows)
         .max(table_total(&w_header, &w_rows))

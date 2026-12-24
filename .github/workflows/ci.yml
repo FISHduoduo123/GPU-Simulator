@@ -35,9 +35,9 @@ jobs:
         shell: msys2 {0}
         run: cargo test --workspace --locked
 
-      - name: Clippy
+      - name: Clippy (warnings denied)
         shell: msys2 {0}
-        run: cargo clippy --workspace
+        run: cargo clippy --workspace -- -D warnings
 
       - name: Release build
         shell: msys2 {0}
