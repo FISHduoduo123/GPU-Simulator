@@ -59,7 +59,7 @@ GPU = **全局调度器** + **4 个 warp 槽位**（每槽位一个 warp：4 核
 - ✅ 2026-12-07：内部装配连线**已实现**——`src/gpu.rs`：GPU 顶层 = 调度器 + 4 warp 槽位 + 统一内存（+ 显示 FFI）；每拍顺序：取指/派发判定 → BRU → SYNC 栅栏 → 全局内存端口写（同址写按端口序 0>1>2>3）→ 读路由/广播 → `done` 判定（`cfg1==0` 且全待机）→ 下 kernel 链式或 done。
 - ✅ 2026-12-07：全局内存控制器端口与多 warp 仲裁**已实现**——`src/memory.rs` 16rw+7read 多端口；同址写按端口号优先；同址读广播；同址读写读旧值（G10/G11）。
 - ✅ 2026-12-07：各阶段逐拍衔接**已实现**——调度器先判后派（G4）→ WCU `init` 同拍 `br_init`/`core_init`（G9）→ BRU/各核上升沿复位 → 取指/访存组合同拍（G8）；SYNC 于第 7–8 步处理（`gpu.rs` step §7–8）。
-- 项目级（已定 2026-12-24：E1 Rust 库 API（`gpu_core` pub API）+ `gpu` CLI、E2 Windows CLI + Win32 窗口、E3 现有实测口径）——见 `docs/open_items.md` E 类。
+- 项目级（已定 2026-12-24：E1 Rust 库 API（`gpu_core` pub API）+ `gpu` CLI、E2 Windows CLI + Win32 窗口、E3 现有实测口径）——2026-12-24 E1–E3 与 SYNC 契约均已定案，记录于各 spec 与 `docs/CHANGELOG.md`。
 
 ## 5 变更记录
 

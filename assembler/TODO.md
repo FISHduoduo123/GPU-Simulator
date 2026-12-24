@@ -1,16 +1,16 @@
 # 汇编编译器（assembler/）待办
 
-> 维护：本会话接手（原「另一会话」，见 docs/open_items.md E4）
+> 维护：本会话接手（原「另一会话」）
 > 最近更新：2026-12-24
 > 标记：☐ 待办 ／ ⏳ 等用户裁定/验证 ／ ✅ 已完成
-> 本文件是编译器专属待办；项目级总表见 `docs/open_items.md`，演进见 `docs/CHANGELOG.md`。
+> 本文件是编译器专属待办；项目级裁决记录见 `docs/CHANGELOG.md`。
 
 ## 已完成（供追溯）
 
 - ✅ 2026-12-09：镜像基址 0 → **地址 1**（地址 0 保留、填 0，原因：留作其他设备控制映射）
   - 启动列表、`.data`、g_* 运行时数据、`.text` 全部后移 1 字；保留区进布局报告
   - Rust（`src/main.rs`）与 Python（`py/assembler.py`）双实现同步；`cargo check` ✅ / `py_compile` ✅
-  - 文档：README.md §2.2/§3/§5/§6/§8、docs/CHANGELOG.md、docs/open_items.md（pending 列在下）
+  - 文档：README.md §2.2/§3/§5/§6/§8、docs/CHANGELOG.md
   - 已提交并推送 `dc57d83`（`main`）
 
 ## 已完成（续）
@@ -63,8 +63,7 @@
 ## D. ⏳ 待用户裁定
 
 - ✅ ~~GPU 默认 `--cfg-base`~~：GPU 会话已默认改为 `1`（0c5749f）；且 2026-12-10 重排后 cfg-base 恒为 1，此项关闭。
-- ⏳ **「另一会话」表述**：`docs/open_items.md` E4、`docs/coding_roadmap.md` §汇编器行、
-  `docs/ARCHITECTURE.md`、`README.md` 等处仍写「另起/独立会话维护」，改为本会话接手？
+- ✅ **「另一会话」表述**（2026-12-24 已消除）：oversized 的 `open_items.md` / `coding_roadmap.md` 已删除；`ARCHITECTURE.md` §12 的「另一会话维护」表述已改为本仓维护。
 - ⏳ **Python 版定位**：继续与 Rust 双实现同步维护，还是降级为教学参考（README 已注明 Rust 为主）？
 
 ## E. 关联但不属编译器本体（备忘）

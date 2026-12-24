@@ -1,8 +1,7 @@
 # render3d —— GPU 图形渲染管线（Spin / Cube）
 
 > 本文描述本目录内**现役**渲染管线的架构与实现要点（截至 2026-12）。
-> 看懂本文即可读懂 `kernels/*.asm`。旧文档 `MODEL_FORMAT.md` / `RASTERIZER.md` 描述的是
-> 更早期的设计，已过时，保留仅作历史参考。
+> 看懂本文即可读懂 `kernels/*.asm`。更早期的设计文档已删除，历史版本可在 git 历史中查看。
 > 硬件侧（显存映射、REFRESH/CLEAR 语义、Win32 显示线程）见 `../docs/display_spec.md`；
 > GPU 指令集/微架构见 `../docs/ARCHITECTURE.md` 与 `../docs/指令集表.md`。
 
@@ -144,4 +143,3 @@ Rust 版汇编器与 Python 版逐字节一致（见 `assembler/README.md`）；
 - 硬件显示规格（REFRESH/CLEAR 语义、Win32 blit）：`../docs/display_spec.md`
 - GPU 微架构 / 指令集：`../docs/ARCHITECTURE.md`、`../docs/指令集表.md`
 - 汇编器用法：`../assembler/README.md`
-- 渲染管线早期设计（已过时，仅存档）：`MODEL_FORMAT.md`、`RASTERIZER.md`

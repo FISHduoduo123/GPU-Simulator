@@ -94,4 +94,4 @@
 - GUI 冒烟：用 assembler 编一个程序：先写显存图案 → 写 `0x0000=1` 触发 REFRESH → `gpu run` 确认：初始黑、写显存不动、REFRESH 后显示、CLEAR 后黑、再 REFRESH 恢复。
 - 演示程序可例示 `addr=0x8000|(x<<7)|y` 填充整屏或绘制图案（render3d 会话的 spin 内核即此用途）。
 - 发布包可用性：Windows 目标带系统 GDI，无需随包分发额外 DLL。
-- ~~同步 `docs/ARCHITECTURE.md`、根 `README.md`、`docs/PROJECT_STATUS.md`、`docs/CHANGELOG.md` 中的显示屏描述~~（2026-12-09/10 已同步）。
+- ~~同步 `docs/ARCHITECTURE.md`、根 `README.md`、`docs/CHANGELOG.md` 中的显示屏描述~~（2026-12-09/10 已同步）。

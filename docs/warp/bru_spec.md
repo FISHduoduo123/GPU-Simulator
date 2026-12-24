@@ -119,7 +119,7 @@ BRU 负责：
 
 ## 4. 已定 / 本期不实现
 - 收敛栈/调用栈**溢出信号**：**本期不实现（2026-12-07 明确）**——栈深 16，不产生溢出信号、不阻塞、不告警；后续若需要再单列设计。
-- 项目级（已定 2026-12-24：E1 Rust 库 API（`gpu_core` pub API）+ `gpu` CLI、E2 Windows CLI + Win32 窗口、E3 现有实测口径）——见 `docs/open_items.md` E 类。
+- 项目级（已定 2026-12-24：E1 Rust 库 API（`gpu_core` pub API）+ `gpu` CLI、E2 Windows CLI + Win32 窗口、E3 现有实测口径）——2026-12-24 E1–E3 与 SYNC 契约均已定案，记录于各 spec 与 `docs/CHANGELOG.md`。
 
 ## 5. 变更记录
 - 2026-11-23：确定分支端口（7 信号/组）与 BRU 接口（4 组输入 + 3 输出）。

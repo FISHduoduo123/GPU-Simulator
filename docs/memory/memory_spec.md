@@ -135,7 +135,7 @@
 - **原子**：ATADD/ATSWAP/ATCAS **本期不实现**（C2/G12，2026-12-03）。
 - **存储介质**：**已实现 = `Vec<u16>`**（16bit 元素）。
 - **PC 步长一致性**：+2 与 4 字节取指的换算。
-- 项目级（已定 2026-12-24：E1 Rust 库 API（`gpu_core` pub API）+ `gpu` CLI、E2 Windows CLI + Win32 窗口、E3 现有实测口径）——见 `docs/open_items.md` E 类。
+- 项目级（已定 2026-12-24：E1 Rust 库 API（`gpu_core` pub API）+ `gpu` CLI、E2 Windows CLI + Win32 窗口、E3 现有实测口径）——2026-12-24 E1–E3 与 SYNC 契约均已定案，记录于各 spec 与 `docs/CHANGELOG.md`。
 
 ## 5. 变更记录
 - 2026-11-23：单请求模型 → 17bit 地址 / 独立 ren·wen / 32bit 数据。

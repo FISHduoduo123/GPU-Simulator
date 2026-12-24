@@ -1,0 +1,13 @@
+# 行尾统一：文本文件一律 LF；Windows 批处理保持 CRLF；二进制与 .hex 不做转换。
+* text=auto eol=lf
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.png binary
+*.exe binary
+*.zip binary
+*.hex -text
+*.rs text eol=lf
+*.md text eol=lf
+*.py text eol=lf
+*.toml text eol=lf
+*.asm text eol=lf

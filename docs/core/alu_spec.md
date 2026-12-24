@@ -59,7 +59,7 @@
 - 条件判断（SEL/BRAF/HLTF 等）按指令集 Cond 编码从这 10bit 取位。
 
 ## 4. 项目级（待用户）
-- 项目级（已定 2026-12-24：E1 Rust 库 API（`gpu_core` pub API）+ `gpu` CLI、E2 Windows CLI + Win32 窗口、E3 现有实测口径）——见 `docs/open_items.md` E 类。
+- 项目级（已定 2026-12-24：E1 Rust 库 API（`gpu_core` pub API）+ `gpu` CLI、E2 Windows CLI + Win32 窗口、E3 现有实测口径）——2026-12-24 E1–E3 与 SYNC 契约均已定案，记录于各 spec 与 `docs/CHANGELOG.md`。
 
 ## 5. 变更记录
 - 2026-11-23：确认范围=仅 op=0100；2 源 + 单独 dst；MUL 取低16bit；移位取 b 低5bit、SHR 逻辑右移、≥16 为0；SUB 即 CMP（写回并隐式比较）；10bit 标志仅 SUB/CMP 更新、异步复位全0；func=0011 当 NOP；纯组合单周期。

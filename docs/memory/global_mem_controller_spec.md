@@ -6,7 +6,7 @@
 - 状态：**已实现**（2026-12-04 多端口化落码：16rw+7read、组合同周期、同址写按序/读广播/读写同址读旧值；2026-12-07 核对关闭）
 - 更新日期：2026-12-07
 - 依据：用户确认（分支 `design/memory-decouple`）
-- 关联：`docs/memory/memory_spec.md`、`docs/warp/warp_spec.md` §4、`docs/gpu/scheduler_spec.md`、`docs/open_items.md` D1
+- 关联：`docs/memory/memory_spec.md`、`docs/warp/warp_spec.md` §4、`docs/gpu/scheduler_spec.md`、`docs/CHANGELOG.md`（D1 已闭环）
 
 ---
 

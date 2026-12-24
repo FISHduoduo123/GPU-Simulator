@@ -32,8 +32,8 @@
 
 ## 4. 已定
 - 停机（halted/done）时 PC **保持原值**：WCU 转待机或 freeze 时 `gpu.rs` 不推进 PC（仅 `Work && !freeze && mem_en` 路径更新 PC）；下一 block 由 init 脉冲把 PC 置为 `task_addr`。
-- 16bit PC 与「17bit 访存口径」：**不存在 17bit 口径**——内存为 16bit 半字寻址（`memory_spec.md`），PC 16bit，取指 `g_raddr[16]=0`（`docs/open_items.md` A4），全系统统一 16bit 半字口径。
-- 项目级（已定 2026-12-24：E1 Rust 库 API（`gpu_core` pub API）+ `gpu` CLI、E2 Windows CLI + Win32 窗口、E3 现有实测口径）——见 `docs/open_items.md` E 类。
+- 16bit PC 与「17bit 访存口径」：**不存在 17bit 口径**——内存为 16bit 半字寻址（`memory_spec.md`），PC 16bit，取指 `g_raddr[16]=0`（`docs/CHANGELOG.md`（2026-11-25 A4 条目）），全系统统一 16bit 半字口径。
+- 项目级（已定 2026-12-24：E1 Rust 库 API（`gpu_core` pub API）+ `gpu` CLI、E2 Windows CLI + Win32 窗口、E3 现有实测口径）——2026-12-24 E1–E3 与 SYNC 契约均已定案，记录于各 spec 与 `docs/CHANGELOG.md`。
 
 ## 5. 变更记录
 - 2026-11-24：创建；确认 16bit、异步复位 0、`jump_req` 语义、+2 步长、溢出置 0、无使能端口。

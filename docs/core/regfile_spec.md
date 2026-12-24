@@ -32,7 +32,7 @@
 - **与核心连接**：读端口 A/B/C/D → 源操作数 1/2/3/4；写端口 ← 回写 MUX（`waddr`←目的寄存器号、`wdata`←回写数据、`wen`←回写有效）。
 
 ## 4. 项目级（待用户）
-- 项目级（已定 2026-12-24：E1 Rust 库 API（`gpu_core` pub API）+ `gpu` CLI、E2 Windows CLI + Win32 窗口、E3 现有实测口径）——见 `docs/open_items.md` E 类。
+- 项目级（已定 2026-12-24：E1 Rust 库 API（`gpu_core` pub API）+ `gpu` CLI、E2 Windows CLI + Win32 窗口、E3 现有实测口径）——2026-12-24 E1–E3 与 SYNC 契约均已定案，记录于各 spec 与 `docs/CHANGELOG.md`。
 
 ## 5. 变更记录
 - 2026-11-23：确认 16bit 位宽、四读一写、组合读 + 上升沿同步写、沿后读新值/沿前读旧值、无写旁路、异步复位全 0；采用软件模拟优化模型。

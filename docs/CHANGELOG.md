@@ -1,7 +1,7 @@
 # CHANGELOG —— GPU 模拟器变更记录
 
 > 本文从 `docs/PROJECT_STATUS.md` §5 完整迁出（2026-12-09）。此后新增变更只追加到本文；
-> PROJECT_STATUS.md 只保留硬性规则、文档指针与工程信息。
+> 2026-12-24 起 `PROJECT_STATUS.md` / `coding_roadmap.md` / `open_items.md` 已删除（内容并入本文与 `ARCHITECTURE.md`），本文件为唯一变更史。
 > 条目按时间顺序排列（新条目追加在文末）。
 
 ## 变更记录
@@ -97,3 +97,4 @@
 - 2026-12-24：**E1–E3 项目级悬置闭环（用户拍板）**——E1 对外接口形态 = Rust 库 API（`gpu_core` crate 公开 API）+ `gpu` CLI 官方前端（不承诺 C ABI/FFI）；E2 运行方式 = Windows CLI + Win32 窗口（`gpu run` 开窗、`gpu step` 终端单步、dist 的 Windows x64 预编译 exe）；E3 验收标准 = 现有实测口径（`cargo check/build` 通过 + 汇编器 `.hex` → `gpu run` 跑到 `[done]` + render3d `verify_full.py`/`verify_cubes.py` 逐像素差异=0 + dist 重新打包一致）。`open_items.md` E 类、`ARCHITECTURE.md` / `PROJECT_STATUS.md` / `coding_roadmap.md` 及各 spec 项目级条目同步。
 - 2026-12-24：**SYNC 配对契约闭环（用户拍板，方案 A 顺序配对）**——`docs/warp/sync_spec.md` 新增 §5：不校验 SYNC 地址/不加标签；同 kernel 内所有 warp 按相同程序序经过同一串 SYNC、SYNC 只能在全 warp 会聚点；违约（死锁/错配放行）= 未定义行为、模拟器不检测；kernel 间由调度器串行化无需配对（R1–R4）。`gpu_workflow.md` §6、`open_items.md` D9、ARCHITECTURE/PROJECT_STATUS 同步；汇编器「SYNC 出现在发散分支内」静态检查登记为后续独立任务（`assembler/TODO.md` §B）。
 - 2026-12-24：**汇编器新增 SYNC 发散分支静态检查（Rust + Python 双实现）**——`sync_lint`（`assembler/src/main.rs` / `assembler/py/assembler.py`）：污染源为 `MOV type 0010/0011/0100`（warp_id / block_x / block_y），经算术/逻辑/SEL/SUB/CMP（更新整数标志）/HSUB（更新浮点标志）传播；`BRAF` 条件标志受污染即判定该分支可能发散，任何控制依赖它的块内的 `SYNC` 输出 stderr 警告（不报错、照常编码；定位到具体行号）。RUST 版 `cargo clippy` 无警告、`cargo test` 49 例全绿（含 5 个 lint 专项）；Rust/Python 对 7 个示例内核输出字节一致、均无 SYNC 警告；负例 `work/lint_test/{divergent,uniform,rejoined,loop}.asm` 验证告警/不告警路径。`assembler/README.md` §2.7/§8、`assembler/TODO.md` §B 同步。
+- 2026-12-24：**仓库瘦身与健壮性增强（用户裁定）**——删除 `docs/PROJECT_STATUS.md` / `docs/coding_roadmap.md` / `docs/open_items.md`（内容已分别并入 `ARCHITECTURE.md` 与本文件）、`render3d/MODEL_FORMAT.md` / `render3d/RASTERIZER.md`（已过时的渲染设计档，用户裁定删除）；全仓引用同步；根目录新增 `LICENSE`（MIT，Copyright (c) 2026 Lumic）、`.gitattributes`（统一 LF、`.bat` 保留 CRLF、二进制/.hex 免转换）、`.editorconfig`；`Cargo.toml` 填入 `license = "MIT"`；硬性规则唯一出处改为 `ARCHITECTURE.md` §10。

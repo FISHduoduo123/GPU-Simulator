@@ -55,7 +55,7 @@ while !gpu.done { out = gpu.step(false); } // 逐周期推进
 // out: cycle / running / done / warps（每 warp 的 pc、WCU 状态、使能、栅栏）/ 调度器光标
 ```
 
-约定：① `run` 的 Win32 窗口只属于 CLI，库本身不开窗；② 不承诺 C ABI / 跨语言 FFI；③ 0.x 期间小版本可微调，破坏性变更会记入 `docs/CHANGELOG.md`；④ 验收口径见 `docs/open_items.md` E 类。
+约定：① `run` 的 Win32 窗口只属于 CLI，库本身不开窗；② 不承诺 C ABI / 跨语言 FFI；③ 0.x 期间小版本可微调，破坏性变更会记入 `docs/CHANGELOG.md`；④ 验收口径：`cargo check/build` 通过 + `gpu run` 跑到 `[done]` + render3d `verify_full.py`/`verify_cubes.py` 逐像素差异=0。
 
 ## 命令行
 
@@ -212,5 +212,5 @@ GPU/
 - [`docs/gpu/gpu_spec.md`](docs/gpu/gpu_spec.md) — GPU 顶层端口（`start`/`done`/`cfg_addr`）与内部装配
 - [`docs/gpu/gpu_workflow.md`](docs/gpu/gpu_workflow.md) — **GPU 工作流（完整优化版）**：`start`→派发→执行→同步→完成 的整条流水
 - 架构浏览（交互式、Archify 风格、自包含 HTML）：[`docs/diagrams/architecture_gpu.html`](docs/diagrams/architecture_gpu.html)（缩放/平移/点击节点看详情/8 步执行流演示，直接用浏览器打开）
-- 顶层索引：`docs/PROJECT_STATUS.md`（交接框架 + 文档指针）、`docs/coding_roadmap.md`（编码就绪清单）、`docs/open_items.md`（架构待办总表 A–E）
-- `docs/` 下另有各模块规格（core / warp / memory / gpu）
+- 变更历史 / 裁决记录：[`docs/CHANGELOG.md`](docs/CHANGELOG.md)
+- `docs/` 下另有各模块规格（core / gpu / memory / warp）与显存显示屏规格

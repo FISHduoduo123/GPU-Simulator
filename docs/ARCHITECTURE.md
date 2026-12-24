@@ -2,7 +2,7 @@
 
 > 本文是**唯一入口**：读完本文（约 10 分钟），再按第 9 节的顺序深入各规格文档，即可掌握本项目的 GPU 架构、原理与当前实现状态。
 > 本文只搭骨架、指路标，不重复规格细节——细节一律以各 `*_spec.md` 与 `docs/指令集表.md` 为准。
-> 会话交接规则与硬性约束见 [`PROJECT_STATUS.md`](PROJECT_STATUS.md)（本文件管「懂架构」，它管「守规矩」）。
+> 会话交接规则与硬性约束见 §10（硬性规则）；变更历史见 [`CHANGELOG.md`](CHANGELOG.md)。
 
 - 工作区：`D:\Codes\GPU` · 远程：`FISHduoduo123/GPU-Simulator`
 - 语言/依赖：Rust，纯标准库，零第三方依赖
@@ -120,7 +120,7 @@
 
 - ✅ **已实现并落码**：寄存器/ALU/FPU/线程核、BRU、PC、WCU（待机/工作状态机）、全局调度器（6 寄存器 / 行列派发 / kernel 链）、全局内存控制器（16rw+7read）、warp 内存接口（同址写 0>1>2>3）、SYNC 栅栏、GPU 顶层装配、`.hex` 加载、CLI（run/step）、显存显示屏。
 - 🚫 **本期不做**：原子指令（ATADD/ATSWAP/ATCAS）、内存对齐处理、BRU 收敛/调用栈溢出信号（暂留）。
-- ✅ **项目级已定（2026-12-24，用户拍板）**：E1 对外接口 = Rust 库 API（`gpu_core` pub API）+ `gpu` CLI；E2 运行方式 = Windows CLI + Win32 窗口；E3 验收标准 = 现有实测口径（`open_items.md` E 类）。SYNC 配对契约同日定为**顺序配对**（`warp/sync_spec.md` §5）。至此架构悬置清零。
+- ✅ **项目级已定（2026-12-24，用户拍板）**：E1 对外接口 = Rust 库 API（`gpu_core` pub API）+ `gpu` CLI；E2 运行方式 = Windows CLI + Win32 窗口；E3 验收标准 = 现有实测口径。SYNC 配对契约同日定为**顺序配对**（`warp/sync_spec.md` §5）。至此架构悬置清零，裁决记录见 `CHANGELOG.md`。
 
 ## 9. 新会话接手：阅读顺序
 
@@ -130,10 +130,10 @@
 4. 核与分支：[`core/thread_core_spec.md`](core/thread_core_spec.md) → [`warp/bru_spec.md`](warp/bru_spec.md) → [`warp/pc_spec.md`](warp/pc_spec.md)
 5. warp 与访存：[`warp/warp_spec.md`](warp/warp_spec.md) → [`warp/warp_mem_if_spec.md`](warp/warp_mem_if_spec.md) → [`warp/wcu_spec.md`](warp/wcu_spec.md) → [`memory/memory_spec.md`](memory/memory_spec.md) → [`memory/global_mem_controller_spec.md`](memory/global_mem_controller_spec.md)
 6. [`指令集表.md`](指令集表.md) —— 需要写/读指令时。
-7. [`open_items.md`](open_items.md) —— 待办总表（E1–E3 与 SYNC 配对契约均已定 2026-12-24，无未决项）；[`coding_roadmap.md`](coding_roadmap.md) —— 落码状态。
-8. 动手前必读 [`PROJECT_STATUS.md`](PROJECT_STATUS.md) **§1 硬性规则**。
+7. [`CHANGELOG.md`](CHANGELOG.md) —— 变更史与裁决记录（2026-11-24 起）。
+8. 动手前必读本文 **§10 硬性规则**。
 
-## 10. 硬性规则速览（详见 PROJECT_STATUS §1，2026-12-18 优化）
+## 10. 硬性规则（2026-12-18 优化，2026-12-24 起为唯一出处）
 
 1. 用户布置开发任务即授权写代码；架构/接口/语义级变更先确认。
 2. `cargo check/build/clippy` 等常规验证 agent 自行执行；模拟器（`gpu run`/`step`）须经用户同意。
@@ -145,17 +145,14 @@
 8. **排查问题先问用户**：把怀疑的地方整理成问题问用户，确认后再动手。
 9. **压缩工具先核对参数**：按 schema 传参，连续失败 2 次停下问用户，不盲目重试。
 10. 改代码后同步受影响文档与 CHANGELOG。
-11. 阶段性收尾更新 PROJECT_STATUS（日期 + 进度锚点）。
+11. 阶段性收尾更新 `CHANGELOG.md`（追加条目）与本文日期戳。
 
 ## 11. 文档地图（每个文件干什么）
 
 | 文件 | 用途 |
 |---|---|
 | `ARCHITECTURE.md`（本文） | 架构总览 + 接手路线 |
-| `PROJECT_STATUS.md` | 硬性规则 + 文档指针 + 工程信息（瘦身后不含变更史） |
-| `CHANGELOG.md` | 全部历史变更记录（从 PROJECT_STATUS §5 迁出） |
-| `coding_roadmap.md` | 模块↔源码↔规格映射、落码状态、测试点 |
-| `open_items.md` | 架构待办总表（A–H 分类；E1–E3、SYNC 配对契约均已闭环，无未决项） |
+| `CHANGELOG.md` | 全部历史变更与裁决记录（2026-11-24 起） |
 | `gpu/gpu_spec.md` / `gpu/gpu_workflow.md` | GPU 顶层端口与逐周期工作流 |
 | `gpu/scheduler_spec.md` | 全局调度器：cfg 列表格式、派发、链式推进 |
 | `core/*_spec.md` | `regfile` / `alu` / `fpu` / `thread_core` |
@@ -168,8 +165,7 @@
 ## 12. 环境与坑
 
 - 构建：本机无 MSVC，用 **MinGW `x86_64-pc-windows-gnu`**（`cargo build` 即可；`dist/` 有预编译 exe）。
-- `assembler/` 由**另一会话**维护（汇编器 + 示例 `.hex`），不要擅自改动。
-- `render3d/` 是未跟踪的本地目录（非本项目交付物），勿提交。
+- `assembler/` 汇编器（Rust + Python 双实现，见 `assembler/README.md` / `assembler/TODO.md`）；与 `render3d/`（渲染内核示例，已入库）联动。
 - `gpu run/step` 需要 `.hex` 镜像；kernel 启动列表由汇编器产出（6 半字/kernel）；`--cfg-base` 可跳过 `cfg_addr` 询问。
-- SYNC 契约：同一 kernel 内所有 warp 必须到达同一个 SYNC，否则栅栏永远等不齐。
+- SYNC 契约（2026-12-24 定，顺序配对）：同一 kernel 内所有 warp 按相同程序序经过同一串 SYNC；违约 = 死锁/错配放行，未定义行为。详见 `warp/sync_spec.md` §5。
 - 汇编器产物 `.hex` 与调度器 cfg 顺序以 2026-12-07 裁定为准（`cfg2/3=grid`、`cfg4/5=block`，0 基）。
