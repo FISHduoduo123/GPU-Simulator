@@ -3,5 +3,5 @@
 target = "x86_64-pc-windows-gnu"
 
 [target.x86_64-pc-windows-gnu]
-# 使用 PATH 中的 mingw gcc（本机 / CI 的 MSYS2 mingw64 均提供 gcc；不再写死本机绝对路径）
-linker = "gcc"
+# 使用 PATH 中的带前缀 mingw gcc（rustup 的 rust-mingw 组件与 MSYS2 mingw64 均提供；CI 上依赖 rustup 官方组件，不写死本机绝对路径）
+linker = "x86_64-w64-mingw32-gcc"

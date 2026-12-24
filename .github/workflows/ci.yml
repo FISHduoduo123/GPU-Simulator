@@ -16,29 +16,21 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install MSYS2 MINGW64 toolchain
-        uses: msys2/setup-msys2@v2
+      # 使用 rustup 官方稳定版 + rust-mingw 组件提供的 mingw 链接器（与 .cargo/config.toml 的 x86_64-w64-mingw32-gcc 对应）；
+      # 不依赖 MSYS2 的 Rust 包，保证与本地 rustup stable 的 clippy 行为一致。
+      - name: Install Rust (stable, windows-gnu)
+        uses: dtolnay/rust-toolchain@stable
         with:
-          msystem: MINGW64
-          update: false
-          install: >-
-            mingw-w64-x86_64-gcc
-            mingw-w64-x86_64-rust
-            mingw-w64-x86_64-rustup
+          targets: x86_64-pc-windows-gnu
 
-      # .cargo/config.toml 指定 x86_64-pc-windows-gnu + PATH 中的 gcc，与本地一致
       - name: Check (locked)
-        shell: msys2 {0}
         run: cargo check --workspace --locked
 
       - name: Test (workspace)
-        shell: msys2 {0}
         run: cargo test --workspace --locked
 
       - name: Clippy (warnings denied)
-        shell: msys2 {0}
         run: cargo clippy --workspace -- -D warnings
 
       - name: Release build
-        shell: msys2 {0}
         run: cargo build --release --workspace --locked
