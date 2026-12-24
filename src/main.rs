@@ -700,9 +700,8 @@ fn print_gpu(g: &Gpu, o: &GpuOut) {
     let w_header: Vec<String> = ["warp", "WCU", "task_addr", "coord", "mem_en", "pc", "en", "freeze", "sync", "BRU", "conv", "call"]
         .iter().map(|s| s.to_string()).collect();
     let mut w_rows: Vec<Vec<String>> = Vec::with_capacity(4);
-    for k in 0..4 {
-        let w = &g.warps[k];
-        let en = (0..4).map(|i| if w.en[i] { "ON" } else { "--" }).collect::<Vec<_>>().join(" ");
+    for (k, w) in g.warps.iter().enumerate() {
+        let en = w.en.iter().map(|&e| if e { "ON" } else { "--" }).collect::<Vec<_>>().join(" ");
         let conv = w.bru.conv_stack.iter()
             .map(|e| format!("p{} m{:X}@{:04X}", e.path, e.mask4, e.ret_addr))
             .collect::<Vec<_>>().join(", ");
@@ -729,10 +728,8 @@ fn print_gpu(g: &Gpu, o: &GpuOut) {
         ["w", "c", "stt", "mask", "flags", "ctr"].iter().map(|s| s.to_string()).collect();
     r_header.extend((0..16).map(|i| format!("r{i}")));
     let mut r_rows: Vec<Vec<String>> = Vec::with_capacity(16);
-    for wi in 0..4 {
-        let warp = &g.warps[wi];
-        for c in 0..4 {
-            let p = &warp.cores[c];
+    for (wi, warp) in g.warps.iter().enumerate() {
+        for (c, p) in warp.cores.iter().enumerate() {
             let regs = p.rf.snapshot();
             let mut row: Vec<String> = vec![
                 format!("{wi}"),

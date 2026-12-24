@@ -64,8 +64,8 @@ impl Memory {
         while a < n {
             let end = (a + 8).min(n);
             s.push_str(&format!("{:04X}:", a));
-            for i in a..end {
-                s.push_str(&format!(" {:04X}", self.data[i]));
+            for w in &self.data[a..end] {
+                s.push_str(&format!(" {w:04X}"));
             }
             s.push('\n');
             a = end;

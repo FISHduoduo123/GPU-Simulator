@@ -437,9 +437,9 @@ impl Gpu {
             );
             // 强制关核：被锁存的核立即按未使能处理（可见于 GpuOut / 后续阶段）
             let off = self.warps[k].wcu.off_mask;
-            for c in 0..NCORE {
+            for (c, flag) in self.warps[k].en.iter_mut().enumerate() {
                 if (off >> c) & 1 == 1 {
-                    self.warps[k].en[c] = false;
+                    *flag = false;
                 }
             }
             self.warps[k].set_coords(
@@ -595,11 +595,11 @@ impl Gpu {
             .filter(|w| w.wcu.state == WcuState::Work)
             .all(|w| w.sync_req);
         if work_synced {
-            for k in 0..NWARP {
-                if self.warps[k].sync_req {
-                    self.warps[k].freeze = false;
-                    self.warps[k].sync_req = false;
-                    self.warps[k].en = [true; NCORE];
+            for w in self.warps.iter_mut() {
+                if w.sync_req {
+                    w.freeze = false;
+                    w.sync_req = false;
+                    w.en = [true; NCORE];
                 }
             }
         }
