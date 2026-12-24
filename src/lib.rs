@@ -39,7 +39,7 @@ pub use thread_core::{op, warp_thread_id, BrOut, CycleOut, MemReq, ThreadContext
 ///
 /// 返回 `(整型结果及标志是否更新, 浮点结果及标志是否更新, 周期后的寄存器快照)`，
 /// 并演示：源操作数从读端口取、结果经回写 MUX 交由 RegFile 在 `tick` 时提交。
-#[allow(clippy::type_complexity)]
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub fn wired_cycle(
     rf: &mut RegFile,
     src_addrs: [u8; 4],

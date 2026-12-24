@@ -1,5 +1,9 @@
 # GPU 模拟器 · 预编译包（gpu-v0.1.1-windows-x64）
 
+> 本文档是发布包内随附的说明。从源码重新生成发布包：
+> `powershell -ExecutionPolicy Bypass -File packaging\build_release.ps1`（自动取 `Cargo.toml` 版本号；可用 `-Version` 覆盖、`-SkipBuild` 跳过重新编译）。
+> 脚本产物：`dist/gpu-v<版本>-windows-x64/{gpu.exe,README.md,LICENSE}` + 同名 `.zip`，并打印 SHA256。
+
 本压缩包为 **Windows x64 预编译版本**，仅含：
 
 - `gpu.exe` —— 模拟器主程序

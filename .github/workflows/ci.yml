@@ -1,0 +1,44 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build-test:
+    name: build & test (Windows / GNU)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install MSYS2 MINGW64 toolchain
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: false
+          install: >-
+            mingw-w64-x86_64-gcc
+            mingw-w64-x86_64-rust
+            mingw-w64-x86_64-rustup
+
+      # .cargo/config.toml 指定 x86_64-pc-windows-gnu + PATH 中的 gcc，与本地一致
+      - name: Check (locked)
+        shell: msys2 {0}
+        run: cargo check --workspace --locked
+
+      - name: Test (workspace)
+        shell: msys2 {0}
+        run: cargo test --workspace --locked
+
+      - name: Clippy
+        shell: msys2 {0}
+        run: cargo clippy --workspace
+
+      - name: Release build
+        shell: msys2 {0}
+        run: cargo build --release --workspace --locked

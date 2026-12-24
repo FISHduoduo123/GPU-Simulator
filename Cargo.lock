@@ -3,5 +3,9 @@
 version = 4
 
 [[package]]
+name = "assembler"
+version = "1.0.0"
+
+[[package]]
 name = "gpu_core"
 version = "0.1.1"

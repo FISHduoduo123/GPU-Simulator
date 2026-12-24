@@ -3,4 +3,5 @@
 target = "x86_64-pc-windows-gnu"
 
 [target.x86_64-pc-windows-gnu]
-linker = "D:/Soft_Tools/GCC/mingw64/bin/x86_64-w64-mingw32-gcc.exe"
+# 使用 PATH 中的 mingw gcc（本机 / CI 的 MSYS2 mingw64 均提供 gcc；不再写死本机绝对路径）
+linker = "gcc"
