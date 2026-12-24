@@ -58,7 +58,7 @@
 
 ## 4. 交接待办（常见切入点，供新会话参考）
 - 各规格文档当前的「**待确认项**」小节是接手必读的最新鲜状态。
-- **E1–E3 已于 2026-12-24 用户拍板闭环**（E1 Rust 库 API + CLI / E2 Windows CLI + Win32 窗口 / E3 现有实测口径，见 `docs/open_items.md` E 类）；当前唯一剩余约定 = SYNC 配对契约；其余 A–D 均已闭环。
+- **E1–E3 与 SYNC 配对契约均已于 2026-12-24 用户拍板闭环**（E1 Rust 库 API + CLI / E2 Windows CLI + Win32 窗口 / E3 现有实测口径；SYNC = 顺序配对契约，见 `docs/warp/sync_spec.md` §5）；open_items 无未决项；后续任务 = 汇编器 SYNC 发散分支静态检查（已登记 `assembler/TODO.md` §B）。
 - 2026-12-09 新增规则 7：大任务分步执行、每步结束回复等「继续」。
 
 ## 5. 变更记录

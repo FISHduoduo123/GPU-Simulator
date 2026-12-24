@@ -1247,6 +1247,334 @@ def parse_space_count(s, line):
     return v
 
 
+# ==================== 模块: sync_lint ====================
+# SYNC 配对契约静态检查（docs/warp/sync_spec.md §5，2026-12-24 用户拍板「顺序配对」）。
+# 与 Rust 版 `lint_kernel`/`sync_lint` 等价（同一算法、同一警告文本）。只告警、不报错；编译产物不受影响。
+# 污染源：MOV type 0010/0011/0100（warp_id / block_x / block_y，warp 间可能不同）；
+# 0001（warp_thread_id）、0101/0110（grid_x/grid_y）与立即数不污染；LDR/POP/AT* 载入值不污染（已知漏报面）。
+# BRAF 条件标志受污染 → 可能发散分支；控制依赖它的块内的 SYNC 告警。
+
+def _lint_reg(tok):
+    """寄存器 token（r0-r15，大小写皆可）→ 0..15，否则 None。"""
+    t = tok.strip().lower()
+    if not t.startswith("r"):
+        return None
+    try:
+        v = int(t[1:])
+    except ValueError:
+        return None
+    return v if 0 <= v <= 15 else None
+
+
+def _lint_num(tok):
+    try:
+        return field4(tok.strip(), 0, "num")
+    except Exception:
+        return None
+
+
+def _t_read(t, tok):
+    r = _lint_reg(tok)
+    return bool((t[0] >> r) & 1) if r is not None else False
+
+
+def _t_write(t, tok, v):
+    r = _lint_reg(tok)
+    if r is not None:
+        if v:
+            t[0] |= 1 << r
+        else:
+            t[0] &= ~(1 << r)
+
+
+def _t_join(a, b):
+    return [a[0] | b[0], a[1] or b[1], a[2] or b[2], a[3] or b[3]]
+
+
+def _lint_transfer(t, mnemonic, ops):
+    """单条指令的污染转移；t = [regs(bitmask), iflags, fflags, mask] 就地修改。"""
+    m = mnemonic
+    if m == "MOV":
+        if len(ops) >= 3:
+            ty = _lint_num(ops[2])
+            ty = 0 if ty is None else ty
+            if ty == 0:
+                _t_write(t, ops[0], _t_read(t, ops[1]))
+            elif ty in (2, 3, 4):  # warp_id / block_x / block_y：warp 间可能不同
+                _t_write(t, ops[0], True)
+            elif ty == 7:          # mask ← reg[0]（不写 GP 寄存器）
+                t[3] = _t_read(t, ops[1])
+            else:
+                _t_write(t, ops[0], False)
+        elif len(ops) == 2:
+            if _lint_reg(ops[1]) is not None:
+                _t_write(t, ops[0], _t_read(t, ops[1]))
+            else:
+                ty = _lint_num(ops[1])
+                ty = 0 if ty is None else ty
+                if ty in (2, 3, 4):
+                    _t_write(t, ops[0], True)
+                elif ty == 7:
+                    t[3] = bool(t[0] & 1)
+                else:
+                    _t_write(t, ops[0], False)
+    elif m == "LDI":
+        if ops:
+            _t_write(t, ops[0], False)
+    elif m == "SEL":
+        if len(ops) >= 3:
+            v = _t_read(t, ops[1]) or _t_read(t, ops[2]) or t[1] or t[2]
+            _t_write(t, ops[0], v)
+    elif m in ("ADD", "MUL", "XOR", "XNOR", "AND", "NAND", "OR", "NOR", "SHL", "SHR"):
+        if len(ops) >= 3:
+            v = _t_read(t, ops[1]) or _t_read(t, ops[2])
+            _t_write(t, ops[0], v)
+    elif m == "NOT":
+        if len(ops) >= 2:
+            _t_write(t, ops[0], _t_read(t, ops[1]))
+    elif m in ("SUB", "CMP"):
+        if len(ops) >= 3:
+            v = _t_read(t, ops[1]) or _t_read(t, ops[2])
+            _t_write(t, ops[0], v)
+            t[1] = v
+    elif m == "HSUB":
+        if len(ops) >= 3:
+            v = _t_read(t, ops[1]) or _t_read(t, ops[2])
+            _t_write(t, ops[0], v)
+            t[2] = v
+    elif m in ("HADD", "HMUL", "HRECIP", "HMAX", "HMIN", "HCVT", "HFMA"):
+        if len(ops) >= 2:
+            v = any(_t_read(t, o) for o in ops[1:])
+            _t_write(t, ops[0], v)
+    elif m in ("LDR", "POP", "ATADD", "ATSWAP", "ATCAS"):
+        if ops:
+            _t_write(t, ops[0], False)
+
+
+def _lint_flow(mnemonic):
+    if mnemonic == "BRAF":
+        return "cond"
+    if mnemonic in ("BRA", "BRAP"):
+        return "jump"
+    if mnemonic == "CALL":
+        return "call"
+    if mnemonic == "RET":
+        return "ret"
+    if mnemonic in ("HLT", "DONE"):
+        return "halt"
+    return "next"
+
+
+def lint_kernel(kernel, aliases):
+    instrs = kernel.instrs
+    n = len(instrs)
+    if n == 0:
+        return []
+    label_idx = {}
+    for i, ins in enumerate(instrs):
+        if ins.label is not None:
+            label_idx[ins.label] = i
+    alias_map = {a: main for a, main in aliases}
+
+    def resolve(name):
+        cur = name
+        for _ in range(8):
+            if cur in label_idx:
+                return label_idx[cur]
+            nxt = alias_map.get(cur)
+            if nxt is None:
+                return None
+            cur = nxt
+        return None
+
+    target_of = [None] * n
+    for i, ins in enumerate(instrs):
+        flow = _lint_flow(ins.mnemonic)
+        if flow in ("cond", "jump", "call") and ins.operands:
+            target_of[i] = resolve(ins.operands[0].strip())
+
+    is_leader = [False] * n
+    is_leader[0] = True
+    for i in range(n):
+        flow = _lint_flow(instrs[i].mnemonic)
+        if flow != "next" and i + 1 < n:
+            is_leader[i + 1] = True
+        if target_of[i] is not None:
+            is_leader[target_of[i]] = True
+    block_start = []
+    instr_block = [0] * n
+    for i in range(n):
+        if is_leader[i]:
+            block_start.append(i)
+        instr_block[i] = len(block_start) - 1
+    nb = len(block_start)
+    block_end = [block_start[b + 1] if b + 1 < nb else n for b in range(nb)]
+
+    exit_ = nb
+    succ = [[] for _ in range(nb + 1)]
+    for b in range(nb):
+        last = block_end[b] - 1
+        flow = _lint_flow(instrs[last].mnemonic)
+        next_block = instr_block[block_end[b]] if block_end[b] < n else None
+        tgt = target_of[last]
+        target_block = instr_block[tgt] if tgt is not None else None
+        s = []
+        if flow == "cond":
+            if target_block is not None:
+                s.append(target_block)
+            if next_block is not None:
+                s.append(next_block)
+        elif flow == "jump":
+            if target_block is not None:
+                s.append(target_block)
+        elif flow == "call":
+            if target_block is not None:
+                s.append(target_block)
+            if next_block is not None:
+                s.append(next_block)
+        elif flow == "next":
+            if next_block is not None:
+                s.append(next_block)
+        if not s:
+            s.append(exit_)
+        succ[b] = sorted(set(s))
+
+    # 能到达出口的块（无出口循环 = 已知漏报面）。
+    can_exit = [False] * (nb + 1)
+    can_exit[exit_] = True
+    changed = True
+    while changed:
+        changed = False
+        for b in range(nb - 1, -1, -1):
+            if not can_exit[b] and any(can_exit[s] for s in succ[b]):
+                can_exit[b] = True
+                changed = True
+
+    # 后支配集 → 直接后支配者 ipdom。
+    all_set = set(range(nb + 1))
+    pdom = [set(all_set) for _ in range(nb + 1)]
+    pdom[exit_] = {exit_}
+    changed = True
+    while changed:
+        changed = False
+        for b in range(nb - 1, -1, -1):
+            if not can_exit[b]:
+                continue
+            v = set(all_set)
+            for s in succ[b]:
+                v &= pdom[s]
+            v.add(b)
+            if v != pdom[b]:
+                pdom[b] = v
+                changed = True
+    ipdom = [None] * (nb + 1)
+    for b in range(nb):
+        if not can_exit[b]:
+            continue
+        cands = [x for x in range(nb + 1) if x != b and x in pdom[b]]
+        for y in cands:
+            if all(z == y or y in pdom[z] for z in cands):
+                ipdom[b] = y
+                break
+
+    # 入口可达块（不可达块不参与警告）。
+    reach = [False] * (nb + 1)
+    reach[0] = True
+    changed2 = True
+    while changed2:
+        changed2 = False
+        for b in range(nb):
+            if reach[b]:
+                for s in succ[b]:
+                    if not reach[s]:
+                        reach[s] = True
+                        changed2 = True
+
+    # 前向污染数据流（may：入口 CLEAN，IN = 前驱 OUT 的并集，迭代到不变点）。
+    t_in = [[0, False, False, False] for _ in range(nb)]
+    t_out = [[0, False, False, False] for _ in range(nb)]
+    work = [b for b in range(nb) if can_exit[b] and reach[b]]
+    guard = 0
+    while True:
+        guard += 1
+        if guard > 1000:
+            break
+        any_change = False
+        for b in work:
+            inb = [0, False, False, False]
+            for p in range(nb):
+                if can_exit[p] and reach[p] and b in succ[p]:
+                    inb = _t_join(inb, t_out[p])
+            t_in[b] = inb
+            t = inb[:]
+            for i in range(block_start[b], block_end[b]):
+                ins = instrs[i]
+                _lint_transfer(t, ins.mnemonic, ins.operands)
+            if t != t_out[b]:
+                t_out[b] = t
+                any_change = True
+        if not any_change:
+            break
+
+    # 逐指令重放：记录执行到 BRAF 时的标志污染（发散分支）与 SYNC 所在块。
+    divergent_branches = []  # (block, line)
+    syncs = []               # (instr idx, block)
+    for b in range(nb):
+        t = t_in[b][:]
+        for i in range(block_start[b], block_end[b]):
+            ins = instrs[i]
+            if ins.mnemonic == "BRAF" and (t[1] or t[2]):
+                divergent_branches.append((b, ins.line))
+            if ins.mnemonic == "SYNC":
+                syncs.append((i, b))
+            _lint_transfer(t, ins.mnemonic, ins.operands)
+
+    # 控制依赖：发散分支 b 的后继到 ipdom[b]（不含）之间的块被 b 控制。
+    cd = [[] for _ in range(nb)]
+    for b, _line in divergent_branches:
+        ip = ipdom[b]
+        if ip is None:
+            continue
+        for s in succ[b]:
+            r = s
+            steps = 0
+            while r != ip and r != exit_ and steps <= nb:
+                cd[r].append(b)
+                if ipdom[r] is None:
+                    break
+                r = ipdom[r]
+                steps += 1
+
+    br_line = {}
+    for b, line in divergent_branches:
+        if b not in br_line:
+            br_line[b] = line
+
+    out = []
+    for idx, b in syncs:
+        if not reach[b]:
+            continue
+        lines = sorted({br_line[bb] for bb in cd[b] if bb in br_line})
+        for bl in lines:
+            out.append(
+                "[assembler] 警告: 行 {}: SYNC 位于可能发散的分支内（控制依赖 行 {} 的 BRAF 条件；该条件依赖 warp 间不同值 warp_id/block_x/block_y）；warp 间可能不同步到达栅栏，违反 SYNC 顺序配对契约（docs/warp/sync_spec.md §5）".format(
+                    instrs[idx].line, bl))
+    out.sort()
+    dedup = []
+    for x in out:
+        if not dedup or dedup[-1] != x:
+            dedup.append(x)
+    return dedup
+
+
+def sync_lint(program):
+    """全程序 SYNC 配对契约静态检查（只告警、不报错）。返回警告文本行。"""
+    out = []
+    for k in program.kernels:
+        out.extend(lint_kernel(k, program.aliases))
+    return out
+
+
 # ==================== 模块: layout ====================
 
 
@@ -1904,6 +2232,8 @@ def compile_source(source, base_dir):
     expansion = expand(table, program_lines)
     expanded = expansion.lines
     program = parse(expanded)
+    for w in sync_lint(program):
+        eprintln(w)
     symbols, kernel_locals, _instr_addrs, kernel_bases = layout(program)
 
     # 地址 0 保留（填 0 占位，其他设备的控制映射），镜像内容从地址 1 开始

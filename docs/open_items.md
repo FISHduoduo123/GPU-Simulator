@@ -43,6 +43,7 @@
 | D6 | **全局调度器**：block 列表格式、输出端口、槽位释放 | ✅ **已实现 2026-12-03（`src/gpu.rs` Scheduler）**：`load_cfg`（3 读口→6 寄存器）、`dispatch/commit_dispatch`（按行 0 基坐标派发、光标推进）、槽位释放=WCU Standby；链式 `sched.start(next)` 复位配置与光标 | `docs/gpu/scheduler_spec.md`；`src/gpu.rs` |
 | D7 | warp 外部输入端口 `block_x/block_y/grid_x/grid_y`(16bit) + MOV type 0011–0110 改接 | ✅ 已落码 2026-11-28（`GpuSystem::set_warp_inputs`） | `docs/warp/warp_spec.md` §2 |
 | D8 | MOV type 0010（warp_id）来源 | ✅ 已落码：warp 级端口 `warp_id`(16) 2D 编号默认 0 | `docs/warp/warp_spec.md` §2 |
+| D9 | SYNC 配对契约 | ✅ **已定 2026-12-24（用户拍板，方案 A 顺序配对）**：不校验 SYNC 地址/不加标签；同 kernel 内所有 warp 按相同程序序经过同一串 SYNC、SYNC 只能在全 warp 会聚点；违约（死锁/错配放行）= 未定义行为，模拟器不检测；kernel 间由调度器串行化无需配对。汇编器发散分支静态检查列为后续独立任务（`assembler/TODO.md`） | `docs/warp/sync_spec.md` §5；`docs/gpu/gpu_workflow.md` §6 |
 
 ## E. 项目级（2026-12-24 用户拍板，E1–E3 已闭环）
 
@@ -148,3 +149,4 @@
 - 2026-12-09：**F4 关闭**——用户裁定 Mermaid 架构图不再保留；删除 `docs/diagrams/architecture_modules.mmd`、`architecture_bru_flow.mmd`、`architecture_gpu.mmd`；README、`gpu_workflow.md`、`PROJECT_STATUS.md`、`coding_roadmap.md`、`src/system.rs` 注释中的引用同步清理；交互式 `architecture_gpu.html` / 静态 `architecture_gpu.png` 保留。至此仅剩 E1–E3 项目级悬置。
 - 2026-12-09：**docs 整理**——gpu_spec/gpu_workflow/scheduler_spec 迁入 `docs/gpu/`，全仓引用同步；删除 `docs/superpowers/`（display 渐变已完成任务的 plan/spec 归档）；README 目录树同步。
 - 2026-12-24：**E1–E3 项目级悬置闭环（用户拍板）**——E1 对外接口形态 = Rust 库 API（`gpu_core` crate 公开 API）+ `gpu` CLI 官方前端（不承诺 C ABI/FFI）；E2 运行方式 = Windows CLI + Win32 窗口（`gpu run` 开窗、`gpu step` 终端单步、dist 的 Windows x64 预编译 exe）；E3 验收标准 = 现有实测口径（`cargo check/build` 通过 + 汇编器 `.hex` → `gpu run` 跑到 `[done]` + render3d `verify_full.py`/`verify_cubes.py` 逐像素差异=0 + dist 重新打包一致）。ARCHITECTURE / PROJECT_STATUS / coding_roadmap 与各 spec 的项目级条目同步。
+- 2026-12-24：**SYNC 配对契约闭环（用户拍板，方案 A 顺序配对）**——新增 `docs/warp/sync_spec.md` §5（R1 程序序一致 / R2 会聚点 / R3 释放判定不校验地址 / R4 kernel 间无需配对；违约死锁/错配放行为未定义行为、模拟器不检测）；`gpu_workflow.md` §6、本表 D9、ARCHITECTURE/PROJECT_STATUS 同步；汇编器 SYNC 发散分支静态检查已实现（2026-12-24，`lint_kernel`：污染源=MOV type 0010/0011/0100，控制依赖判定，告警不报错，Rust/Python 双实现）。至此 open_items 无未决项。

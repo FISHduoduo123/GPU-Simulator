@@ -166,6 +166,7 @@ DONE
 | `HLTF cond` `DONEF cond` | 1 | cond 4bit 整数 |
 
 - **分支 / CALL 目标**：标签名或 16bit 数值表达式，编码进 f1..f4（`addr<<4`），f5 留属性/cond。
+- **SYNC 配对契约静态检查**（2026-12-24，`lint_kernel`）：编译期检查 `SYNC` 是否被可能发散的分支控制（控制依赖于条件依赖 `warp_id`/`block_x`/`block_y` 的 BRAF 区域）。检测到则打 stderr 警告（不报错、照常编码）。污染源：`MOV type 0010/0011/0100`（warp 间可能不同）；`0001`（warp_thread_id，各 warp 一致）与 `0101/0110`（grid_x/grid_y，kernel 级常量）不污染；`LDR/POP/AT*` 载入值不污染（跨 warp 差异不可静态判定，见 `docs/warp/sync_spec.md` §5）。误报可能：if/else 两侧对称包含 SYNC 时。
 - **r15 告警**：`r15` 为栈基址。读内存类指令（`LDR`/`POP`/`ATADD`/`ATSWAP`/`ATCAS`）目的寄存器为 `r15` 时打 stderr 警告（不报错，照常编码）。
 - 完整助记符见 `KNOWN_MNEMONICS`（`src/main.rs` 内）。
 
@@ -249,6 +250,7 @@ assembler/
 
 ## 8. 版本历史
 
+- **2026-12-24**：新增 **SYNC 配对契约静态检查**（`sync_lint`）：编译期检查 `SYNC` 是否被可能发散的分支控制（控制依赖于条件依赖 `warp_id`/`block_x`/`block_y` 的 BRAF 区域），命中则 stderr 警告（不报错）；Rust 与 Python 双实现同步，warn-only。见 §2.7 与 `docs/warp/sync_spec.md` §5。
 - **2026-12-10**：镜像布局再调整：**所有 kernel 的启动列表区依次前移至地址 1 起**（共 N×6 半字，`kernelK` 在 `1 + 6K`），全局 `.DATA` 区顺延其后；启动列表基址成为常数，GPU 模拟器 `--cfg-base 1` 恒成立，不再随 `.DATA` 长度漂移。Rust 与 Python 双实现同步。注意：有 `.DATA` 的镜像中 `.DATA` 符号地址相对旧布局后移，须重新汇编使用，旧 `.hex` 不可复用；模拟器 `--cfg-base` 对新布局恒为 1。
 - **2026-12-09**：镜像布局改为**地址 0 保留（填 0，其他设备的控制映射）**，全局数据区 / 启动列表区 / 局部静态区 / 指令区整体从地址 1 起；`.hex` 从地址 0 输出占位 0；stdout 报告①新增「保留区（地址 0，其他设备控制映射）」首行；所有标签 / 启动列表基址 / `next` 链地址自然 +1；与之联动需以 `--cfg-base 1`（或 hex 中首个启动列表地址）启动模拟器。Rust 与 Python 双实现同步。（后续 2026-12-10 再调整：启动列表区前移到镜像头，cfg-base 恒为 1。）
 - **v1.0.0（第一代）**：首个正式版本。支持 `.asm → .hex` 编译、宏系统（`.DEFINE`/`.define`/`.macro`）、每 kernel 6 半字启动列表区（`.CONFIG`）、stdout 四段报告，提供 Rust 与 Python 双实现。

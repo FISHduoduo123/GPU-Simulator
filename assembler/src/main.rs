@@ -1949,7 +1949,7 @@ fn fp_cvt(op: &[String], line: usize) -> Result<u32> {
         if v != 0x7 && v != 0x8 {
             return Err(AsmError::at(
                 line,
-                &format!("HCVT func 仅支持 0x7(i2f)/0x8(f2i): {v}"),
+                format!("HCVT func 仅支持 0x7(i2f)/0x8(f2i): {v}"),
             ));
         }
         v
@@ -2104,6 +2104,492 @@ mod tests_encode {
         );
     }
 }
+// ==================== 模块: sync_lint ====================
+// SYNC 配对契约静态检查（docs/warp/sync_spec.md §5，2026-12-24 用户拍板「顺序配对」）。
+//
+// 契约要求：同一 kernel 内所有 warp 必须按相同程序序经过同一串 SYNC，SYNC 只能出现在
+// 全 warp 会聚点。本检查用「warp 间差异值污染（taint）+ 控制依赖」做保守 may 分析：
+//   - 污染源：MOV type 0010/0011/0100（warp_id / block_x / block_y）——同一 kernel 内各
+//     warp 可能不同。MOV type 0001（warp_thread_id，各 warp 内取值相同）、0101/0110
+//     （grid_x/grid_y，kernel 级常量）与 LDI 立即数不污染。
+//   - 污染传播：整数 ALU（SUB/CMP 同时污染整数标志）、FPU（HSUB 同时污染浮点标志）、SEL。
+//   - LDR/POP/AT* 的载入值不视为污染源（静态不可判定，属已知漏报面，见文档）。
+//   - BRAF 的条件标志若受污染，则该分支为「可能发散分支」；任何控制依赖于它的块内的
+//     SYNC 会收到警告（控制依赖 = 该块只经由被取/不被取一侧到达，即经典控制依赖集）。
+// 只警告、不报错；不做 SYNC 地址配对（契约明确不校验地址）。编译产物（.hex）不受影响。
+//
+// 已知保守面（会告警但实际可能安全）：if/else 两侧各自都含一个 SYNC 且次序对称时。
+// 已知漏报面：跨 warp 差异来自 LDR/POP 读内存（静态不可判定）、BRAP/REA 掩码级发散的
+// 间接控制流、以及无出口循环（ipdom 未定义）内的控制依赖。
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+struct Taint {
+    regs: u16,
+    iflags: bool,
+    fflags: bool,
+    mask: bool,
+}
+
+impl Taint {
+    fn reg(&self, r: u8) -> bool {
+        (self.regs >> r) & 1 != 0
+    }
+    fn set_reg(&mut self, r: u8, v: bool) {
+        if v {
+            self.regs |= 1 << r;
+        } else {
+            self.regs &= !(1 << r);
+        }
+    }
+    fn flags(&self) -> bool {
+        self.iflags || self.fflags
+    }
+    fn join(&self, o: &Taint) -> Taint {
+        Taint {
+            regs: self.regs | o.regs,
+            iflags: self.iflags | o.iflags,
+            fflags: self.fflags | o.fflags,
+            mask: self.mask | o.mask,
+        }
+    }
+}
+
+/// lint 内部用：寄存器操作数 → 0..15（非法/非寄存器返回 None）。
+fn lint_reg(tok: &str) -> Option<u8> {
+    let lower = tok.trim().to_lowercase();
+    let v: u32 = lower.strip_prefix('r')?.parse().ok()?;
+    if v <= 15 {
+        Some(v as u8)
+    } else {
+        None
+    }
+}
+
+/// lint 内部用：4bit 字面量（type/cond 等）→ 数值（解析失败返回 None）。
+fn lint_num(tok: &str) -> Option<u32> {
+    field4(tok.trim(), 0, "num").ok()
+}
+
+/// 读寄存器污染位（非寄存器 token → false）。
+fn t_read(t: &Taint, tok: &str) -> bool {
+    lint_reg(tok).map(|r| t.reg(r)).unwrap_or(false)
+}
+
+/// 写寄存器污染位（非寄存器 token → 忽略）。
+fn t_write(t: &mut Taint, tok: &str, v: bool) {
+    if let Some(r) = lint_reg(tok) {
+        t.set_reg(r, v);
+    }
+}
+
+/// 单条指令的污染转移。`ops` 为指令操作数原样 token。
+fn lint_transfer(t: &mut Taint, mnemonic: &str, ops: &[String]) {
+    let m = mnemonic;
+    match m {
+        "NOP" => {}
+        "MOV" => {
+            // 形式：MOV d s type（3 操作数）/ MOV d s（寄存器=纯拷贝；否则第二项是 type 常量）。
+            if ops.len() >= 3 {
+                let ty = lint_num(&ops[2]).unwrap_or(0);
+                match ty {
+                    0 => t_write(t, &ops[0], t_read(t, &ops[1])),
+                    2..=4 => t_write(t, &ops[0], true), // warp_id / block_x / block_y：warp 间可能不同
+                    7 => t.mask = t_read(t, &ops[1]),        // mask ← reg[0]（不写 GP 寄存器）
+                    _ => t_write(t, &ops[0], false),         // thread_id / grid_x / grid_y：kernel 内一致
+                }
+            } else if ops.len() == 2 {
+                if lint_reg(&ops[1]).is_some() {
+                    t_write(t, &ops[0], t_read(t, &ops[1]));
+                } else {
+                    let ty = lint_num(&ops[1]).unwrap_or(0);
+                    match ty {
+                        2..=4 => t_write(t, &ops[0], true),
+                        7 => t.mask = t.reg(0),
+                        _ => t_write(t, &ops[0], false),
+                    }
+                }
+            }
+        }
+        "LDI" => {
+            if let Some(d) = ops.first() {
+                t_write(t, d, false);
+            }
+        }
+        "SEL" => {
+            if ops.len() >= 3 {
+                // 目的 = cond ? a : b；条件（标志）污染也计入（保守）。
+                let v = t_read(t, &ops[1]) || t_read(t, &ops[2]) || t.flags();
+                t_write(t, &ops[0], v);
+            }
+        }
+        "ADD" | "MUL" | "XOR" | "XNOR" | "AND" | "NAND" | "OR" | "NOR" | "SHL" | "SHR" => {
+            if ops.len() >= 3 {
+                let v = t_read(t, &ops[1]) || t_read(t, &ops[2]);
+                t_write(t, &ops[0], v);
+            }
+        }
+        "NOT" => {
+            if ops.len() >= 2 {
+                t_write(t, &ops[0], t_read(t, &ops[1]));
+            }
+        }
+        "SUB" | "CMP" => {
+            if ops.len() >= 3 {
+                let v = t_read(t, &ops[1]) || t_read(t, &ops[2]);
+                t_write(t, &ops[0], v);
+                t.iflags = v; // SUB/CMP 更新 10bit 整数标志
+            }
+        }
+        "HSUB" => {
+            if ops.len() >= 3 {
+                let v = t_read(t, &ops[1]) || t_read(t, &ops[2]);
+                t_write(t, &ops[0], v);
+                t.fflags = v; // HSUB 更新 6bit 浮点标志（func=0001）
+            }
+        }
+        "HADD" | "HMUL" | "HRECIP" | "HMAX" | "HMIN" | "HCVT" => {
+            if !ops.is_empty() {
+                let v = ops[1..].iter().any(|o| t_read(t, o));
+                t_write(t, &ops[0], v);
+            }
+        }
+        "HFMA" => {
+            if ops.len() >= 2 {
+                let v = ops[1..].iter().any(|o| t_read(t, o));
+                t_write(t, &ops[0], v);
+            }
+        }
+        // 载入类：读到的内存值可能有 warp 间差异，但静态不可判定 → 按「不污染」处理（漏报面）。
+        "LDR" | "POP" | "ATADD" | "ATSWAP" | "ATCAS" => {
+            if let Some(d) = ops.first() {
+                t_write(t, d, false);
+            }
+        }
+        // 其余（STR/PUSH/分支/调用/REA/SYNC/HLT/DONE…）不写通用寄存器
+        _ => {}
+    }
+}
+
+/// 分支指令分类（用于 CFG）。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LintFlow {
+    Cond,   // BRAF：条件分支，有 target 与 fallthrough 两条边
+    Jump,   // BRA / BRAP：无条件跳 target（无 fallthrough）
+    Call,   // CALL：跳 target，且可经 RET 回到下一条
+    Ret,    // RET：返回到调用方（本 kernel 内无显式边）
+    Halt,   // HLT / DONE：停机终止
+    Next,   // 其它：顺延
+}
+
+fn lint_flow(mnemonic: &str) -> LintFlow {
+    match mnemonic {
+        "BRAF" => LintFlow::Cond,
+        "BRA" | "BRAP" => LintFlow::Jump,
+        "CALL" => LintFlow::Call,
+        "RET" => LintFlow::Ret,
+        "HLT" | "DONE" => LintFlow::Halt,
+        _ => LintFlow::Next,
+    }
+}
+
+/// 检查一个 kernel 的 SYNC 配对契约，返回警告文本（按 SYNC 行号升序）。
+fn lint_kernel(kernel: &Kernel, aliases: &[(String, String)]) -> Vec<String> {
+    let instrs = &kernel.instrs;
+    let n = instrs.len();
+    if n == 0 {
+        return Vec::new();
+    }
+
+    // 标签 → 指令序号（本 kernel 内）。别名（裸标签）指向主标签；本 kernel 内解析不到的忽略。
+    let mut label_idx: HashMap<String, usize> = HashMap::new();
+    for (i, ins) in instrs.iter().enumerate() {
+        if let Some(l) = &ins.label {
+            label_idx.insert(l.clone(), i);
+        }
+    }
+    let mut alias_map: HashMap<&str, &str> = HashMap::new();
+    for (a, main) in aliases {
+        alias_map.insert(a.as_str(), main.as_str());
+    }
+    let resolve = |name: &str, map: &HashMap<String, usize>| -> Option<usize> {
+        let mut cur = name;
+        for _ in 0..8 {
+            if let Some(&i) = map.get(cur) {
+                return Some(i);
+            }
+            let next = alias_map.get(cur)?;
+            cur = next;
+        }
+        None
+    };
+
+    // 分支目标序号（BRA/BRAF/BRAP/CALL 的第一操作数）。
+    let mut target_of: Vec<Option<usize>> = vec![None; n];
+    for (i, ins) in instrs.iter().enumerate() {
+        let flow = lint_flow(&ins.mnemonic);
+        if matches!(flow, LintFlow::Cond | LintFlow::Jump | LintFlow::Call) {
+            if let Some(tok) = ins.operands.first() {
+                target_of[i] = resolve(tok.trim(), &label_idx);
+            }
+        }
+    }
+
+    // 基本块划分：入口、分支目标、分支/终止指令的下一条、以及任何指令的 next（顺序流自动成块）。
+    let mut is_leader = vec![false; n];
+    is_leader[0] = true;
+    for i in 0..n {
+        let flow = lint_flow(&instrs[i].mnemonic);
+        if flow != LintFlow::Next && i + 1 < n {
+            is_leader[i + 1] = true;
+        }
+        if let Some(t) = target_of[i] {
+            is_leader[t] = true;
+        }
+    }
+    let mut block_start: Vec<usize> = Vec::new();
+    let mut instr_block = vec![0usize; n];
+    for i in 0..n {
+        if is_leader[i] {
+            block_start.push(i);
+        }
+        instr_block[i] = block_start.len() - 1;
+    }
+    let nb = block_start.len();
+    let mut block_end = vec![0usize; nb];
+    for b in 0..nb {
+        block_end[b] = if b + 1 < nb { block_start[b + 1] } else { n };
+    }
+
+    // 块后继（虚拟出口 = nb）。
+    let exit = nb;
+    let mut succ: Vec<Vec<usize>> = vec![Vec::new(); nb + 1];
+    for b in 0..nb {
+        let last = block_end[b] - 1;
+        let flow = lint_flow(&instrs[last].mnemonic);
+        let next_block = if block_end[b] < n {
+            Some(instr_block[block_end[b]])
+        } else {
+            None
+        };
+        let target_block = target_of[last].map(|t| instr_block[t]);
+        let mut s: Vec<usize> = Vec::new();
+        match flow {
+            LintFlow::Cond => {
+                if let Some(t) = target_block {
+                    s.push(t);
+                }
+                if let Some(nx) = next_block {
+                    s.push(nx);
+                }
+            }
+            LintFlow::Jump => {
+                if let Some(t) = target_block {
+                    s.push(t);
+                }
+            }
+            LintFlow::Call => {
+                if let Some(t) = target_block {
+                    s.push(t);
+                }
+                if let Some(nx) = next_block {
+                    s.push(nx);
+                }
+            }
+            LintFlow::Ret | LintFlow::Halt => {}
+            LintFlow::Next => {
+                if let Some(nx) = next_block {
+                    s.push(nx);
+                }
+            }
+        }
+        if s.is_empty() {
+            s.push(exit);
+        }
+        s.sort_unstable();
+        s.dedup();
+        succ[b] = s;
+    }
+
+    // 反向可达性：从出口反向走一遍，只保留能到达出口的块（保证 post-dom 有定义）。
+    // （到达不了出口的块 = 无出口循环，ipdom 未定义；它们的 SYNC 不在本检查范围，见模块注释。）
+    let mut can_exit = vec![false; nb + 1];
+    can_exit[exit] = true;
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for b in (0..nb).rev() {
+            if !can_exit[b] && succ[b].iter().any(|&s| can_exit[s]) {
+                can_exit[b] = true;
+                changed = true;
+            }
+        }
+    }
+
+    // 后支配集（bitset 用 Vec<bool> 简单实现；块数很小）。
+    let mut pdom: Vec<Vec<bool>> = vec![vec![true; nb + 1]; nb + 1];
+    pdom[exit] = {
+        let mut v = vec![false; nb + 1];
+        v[exit] = true;
+        v
+    };
+    changed = true;
+    while changed {
+        changed = false;
+        for b in (0..nb).rev() {
+            if !can_exit[b] {
+                continue;
+            }
+            let mut v = vec![true; nb + 1];
+            v[exit] = true; // 起点：全集
+            for &s in &succ[b] {
+                for x in 0..=nb {
+                    v[x] = v[x] && pdom[s][x];
+                }
+            }
+            v[b] = true;
+            if v != pdom[b] {
+                pdom[b] = v;
+                changed = true;
+            }
+        }
+    }
+    // 直接后支配者 ipdom[b]：pdom[b]\{b} 中不被其它候选后支配的那个。
+    let mut ipdom: Vec<Option<usize>> = vec![None; nb + 1];
+    for b in 0..nb {
+        if !can_exit[b] {
+            continue;
+        }
+        let cands: Vec<usize> = (0..=nb).filter(|&x| x != b && pdom[b][x]).collect();
+        for &y in &cands {
+            if cands.iter().all(|&z| z == y || pdom[z][y]) {
+                ipdom[b] = Some(y);
+                break;
+            }
+        }
+    }
+
+    // 入口可达块（不可达块不参与警告）。
+    let mut reach = vec![false; nb + 1];
+    reach[0] = true;
+    let mut changed2 = true;
+    while changed2 {
+        changed2 = false;
+        for b in 0..nb {
+            if reach[b] {
+                for &s in &succ[b] {
+                    if !reach[s] {
+                        reach[s] = true;
+                        changed2 = true;
+                    }
+                }
+            }
+        }
+    }
+
+    // 前向污染数据流（may：入口为 CLEAN，IN = 前驱 OUT 的并集，迭代到不变点）。
+    let mut t_in: Vec<Taint> = vec![Taint::default(); nb];
+    let mut t_out: Vec<Taint> = vec![Taint::default(); nb];
+    let work: Vec<usize> = (0..nb).filter(|&b| can_exit[b] && reach[b]).collect();
+    let mut guard = 0usize;
+    loop {
+        guard += 1;
+        if guard > 1000 {
+            break; // 理论上不会到这里（每轮至少一个位翻转）；防病态输入死循环。
+        }
+        let mut any_change = false;
+        for &b in &work {
+            let mut inb = Taint::default();
+            for p in 0..nb {
+                if can_exit[p] && reach[p] && succ[p].contains(&b) {
+                    inb = inb.join(&t_out[p]);
+                }
+            }
+            t_in[b] = inb;
+            let mut t = inb;
+            for ins in instrs.iter().take(block_end[b]).skip(block_start[b]) {
+                lint_transfer(&mut t, &ins.mnemonic, &ins.operands);
+            }
+            if t != t_out[b] {
+                t_out[b] = t;
+                any_change = true;
+            }
+        }
+        if !any_change {
+            break;
+        }
+    }
+
+    // 逐指令重放：记录 BRAF 在「执行到它时」的标志污染（发散分支），以及每个 SYNC 的块。
+    let mut divergent_branches: Vec<(usize, usize)> = Vec::new(); // (block, line)
+    let mut syncs: Vec<(usize, usize)> = Vec::new(); // (instr idx, block)
+    for b in 0..nb {
+        let mut t = t_in[b];
+        for (i, ins) in instrs.iter().enumerate().take(block_end[b]).skip(block_start[b]) {
+            if ins.mnemonic == "BRAF" && t.flags() {
+                divergent_branches.push((b, ins.line));
+            }
+            if ins.mnemonic == "SYNC" {
+                syncs.push((i, b));
+            }
+            lint_transfer(&mut t, &ins.mnemonic, &ins.operands);
+        }
+    }
+
+    // 控制依赖：对每个（可能发散的）条件分支 b，沿后继到 ipdom[b]（不含）之间的块标记「被 b 控制」。
+    let mut cd: Vec<Vec<usize>> = vec![Vec::new(); nb]; // block -> 控制它的分支块（仅发散分支）
+    for &(b, _line) in &divergent_branches {
+        let ip = match ipdom[b] {
+            Some(x) => x,
+            None => continue,
+        };
+        for &s in &succ[b] {
+            let mut r = s;
+            let mut steps = 0usize;
+            while r != ip && r != exit && steps <= nb {
+                cd[r].push(b);
+                match ipdom[r] {
+                    Some(x) => r = x,
+                    None => break,
+                }
+                steps += 1;
+            }
+        }
+    }
+
+    let mut br_line: HashMap<usize, usize> = HashMap::new();
+    for &(b, line) in &divergent_branches {
+        br_line.entry(b).or_insert(line);
+    }
+
+    let mut out: Vec<String> = Vec::new();
+    for &(idx, b) in &syncs {
+        if !reach[b] {
+            continue;
+        }
+        let mut lines: Vec<usize> = cd[b].iter().filter_map(|bb| br_line.get(bb).copied()).collect();
+        lines.sort_unstable();
+        lines.dedup();
+        for bl in lines {
+            out.push(format!(
+                "[assembler] 警告: 行 {}: SYNC 位于可能发散的分支内（控制依赖 行 {bl} 的 BRAF 条件；该条件依赖 warp 间不同值 warp_id/block_x/block_y）；warp 间可能不同步到达栅栏，违反 SYNC 顺序配对契约（docs/warp/sync_spec.md §5）",
+                instrs[idx].line
+            ));
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// 全程序 SYNC 配对契约静态检查（只告警、不报错）。返回警告文本行。
+pub fn sync_lint(prog: &Program) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for k in &prog.kernels {
+        out.extend(lint_kernel(k, &prog.aliases));
+    }
+    out
+}
+
 // ==================== 模块: parse ====================
 // 解析器：将预处理后的行序列解析为 AST（`Program`）。
 //
@@ -3551,6 +4037,9 @@ pub fn compile(source: &str, base_dir: &Path) -> Result<Artifact> {
     let expansion = expand(&table, &program_lines)?;
     let expanded = &expansion.lines;
     let program = parse(expanded)?;
+    for w in sync_lint(&program) {
+        eprintln!("{w}");
+    }
 
     // 布局：数据 + 指令地址，建立符号表（全局 + 各 kernel 局部静态符号表）+ 每 kernel 启动列表基址
     let (symbols, kernel_locals, _instr_addrs, kernel_bases) = layout(&program)?;
@@ -3925,4 +4414,95 @@ fn main() -> ExitCode {
         out_path.display()
     );
     ExitCode::SUCCESS
+}
+
+#[cfg(test)]
+mod tests_sync_lint {
+    use super::*;
+
+    fn lint_src(src: &str) -> Vec<String> {
+        let lines = preprocess(src, std::path::Path::new(".")).unwrap();
+        let program = parse(&lines).unwrap();
+        sync_lint(&program)
+    }
+
+    const DIVERGENT: &str = "\
+.kernel lint_test :
+    MOV r3 3          // r3 = block_x（warp 间不同）
+    LDI r0 1
+    CMP r1 r3 r0      // flags := block_x - 1（污染）
+    BRAF skip 2       // LT → skip（按 warp 分叉）
+    SYNC
+skip:
+    DONE
+";
+    const UNIFORM: &str = "\
+.kernel lint_test :
+    MOV r3 1          // r3 = warp_thread_id（各 warp 取值相同）
+    LDI r0 1
+    CMP r1 r3 r0
+    BRAF skip 2
+    SYNC
+skip:
+    DONE
+";
+    const REJOINED: &str = "\
+.kernel lint_test :
+    MOV r3 3          // block_x（warp 间不同）
+    LDI r0 1
+    CMP r1 r3 r0
+    BRAF a 2
+    LDI r2 1
+    BRA b 0
+a:
+    LDI r2 2
+b:
+    SYNC
+    DONE
+";
+    const LOOP: &str = "\
+.kernel lint_test :
+    MOV r3 3          // block_x
+loop:
+    LDI r0 0
+    SUB r3 r3 r0      // flags := block_x - 0（且 r3 递减，仅演示）
+    BRAF done 0       // EQ → 退出
+    SYNC
+    BRA loop 0
+done:
+    DONE
+";
+
+    #[test]
+    fn divergent_branch_sync_warns() {
+        let w = lint_src(DIVERGENT);
+        assert_eq!(w.len(), 1, "应恰好一条警告: {w:?}");
+        assert!(w[0].contains("SYNC"), "{}", w[0]);
+        assert!(w[0].contains('行'), "{}", w[0]);
+    }
+
+    #[test]
+    fn uniform_branch_no_warning() {
+        // 条件只依赖 warp_thread_id：各 warp 路径一致，不应告警。
+        assert!(lint_src(UNIFORM).is_empty());
+    }
+
+    #[test]
+    fn rejoined_branch_no_warning() {
+        // SYNC 不在发散分支覆盖区域（控制依赖判定）→ 不告警。
+        assert!(lint_src(REJOINED).is_empty());
+    }
+
+    #[test]
+    fn sync_in_tainted_loop_warns() {
+        let w = lint_src(LOOP);
+        assert_eq!(w.len(), 1, "应恰好一条警告: {w:?}");
+    }
+
+    #[test]
+    fn compile_still_succeeds_with_warning() {
+        // 告警不阻断编译：产物仍然产出。
+        let a = compile(DIVERGENT, std::path::Path::new(".")).expect("compile 应成功");
+        assert!(!a.words.is_empty());
+    }
 }
