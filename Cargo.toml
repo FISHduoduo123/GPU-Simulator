@@ -3,7 +3,7 @@ members = ["assembler"]
 
 [package]
 name = "gpu_core"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2021"
 description = "GPU 模拟器 —— 基础线程核心：寄存器组、整数 ALU、FP16 浮点单元（纯标准库）"
 readme = "README.md"
