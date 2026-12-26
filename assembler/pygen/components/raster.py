@@ -92,3 +92,264 @@ def flat_triangle(k, v0, v1, v2, color):
         left_bc += step_bc
         row += k.const(1)
     k.sync()
+
+
+# ============================================================================
+# Gouraud 着色三角形（对齐 render3d/kernels/tri.asm）
+# ============================================================================
+from ..ir import F16  # noqa: E402
+
+
+def _ld(k, table, off=0):
+    """LDR：从全局数据表 table 读半字（off 为 int 或 U16 vreg），返回 U16 vreg。"""
+    return k.ldr(k.address(table), off)
+
+
+def _st(k, value, table, off=0):
+    """STR：把 value（U16/F16 vreg）写入全局数据表 table 的 off 处。"""
+    k.str(value, k.address(table), off)
+
+
+def _ldf(k, table, off=0):
+    """读半字并位重解释为 F16。"""
+    return k.as_f16(_ld(k, table, off))
+
+
+def _hfma0(k, a, b):
+    """a*b + 0（HFMA 形式，与手写 tri.asm 的舍入路径一致）。"""
+    return k.hfma(a, b, k.fconst(0.0))
+
+
+def gouraud_triangle(k, v0, v1, v2, colors, prefix=""):
+    """Gouraud 着色三角形：顶点颜色沿边线性插值、行内再沿 span 插值，RGB565 写显存。
+
+    v0/v1/v2 : (x, y) 顶点坐标（int 字面量或 U16 VReg）
+    colors   : 三个顶点的 ``(r, g, b)`` fp16 数值（如 (31.0, 0.0, 0.0)），与顶点顺序一一对应
+    prefix   : 数据表名/标签前缀（同一 kernel 多次调用时避免符号冲突；单次调用留空）
+
+    生成的数据表（`.DATA`）：VCOL（顶点色 fp16，3×3 半字）、SCX(6)/SYA/SYB/SYC/SIDX(3)/
+    SDY(3)/SCL(3)/SCE(1) 为对齐手写实现的临时表。共 22 个半字。
+    结束时 SYNC；REFRESH 由调用方 ``fb.refresh(k)`` 发射（与手写 tri.asm 尾部一致）。
+    """
+    if not isinstance(prefix, str):
+        raise BuildError("gouraud_triangle: prefix 必须是字符串")
+    if len(colors) != 3:
+        raise BuildError("gouraud_triangle: colors 需要 3 个顶点的 (r,g,b)")
+    flat = []
+    for c in colors:
+        if len(c) != 3:
+            raise BuildError("gouraud_triangle: 每个顶点颜色需要 (r,g,b)")
+        for ch in c:
+            if isinstance(ch, bool) or not isinstance(ch, (int, float)):
+                raise BuildError("gouraud_triangle: 颜色通道必须是数值: %r" % (ch,))
+            flat.append(float(ch))
+
+    VCOL = prefix + "VCOL"
+    SCX = prefix + "SCX"
+    SYA = prefix + "SYA"
+    SYB = prefix + "SYB"
+    SYC = prefix + "SYC"
+    SIDX = prefix + "SIDX"
+    SDY = prefix + "SDY"
+    SCL = prefix + "SCL"
+    SCE = prefix + "SCE"
+    if any(d.name == VCOL for d in k.data_items):
+        raise BuildError("gouraud_triangle: 数据表 %r 已存在（同一 kernel 只调用一次，或换 prefix）" % VCOL)
+    k.data(VCOL, flat)
+    k.space(SCX, 6)
+    k.space(SYA, 1)
+    k.space(SYB, 1)
+    k.space(SYC, 1)
+    k.space(SIDX, 3)
+    k.space(SDY, 3)
+    k.space(SCL, 3)
+    k.space(SCE, 1)
+
+    xA, yA = _coord(k, v0[0]), _coord(k, v0[1])
+    xB, yB = _coord(k, v1[0]), _coord(k, v1[1])
+    xC, yC = _coord(k, v2[0]), _coord(k, v2[1])
+    ciA = k.const(0)
+    ciB = k.const(1)
+    ciC = k.const(2)
+    tmp_sort = k.new_reg(U16, "swap")
+
+    # ---- 1) 顶点按 y 升序重排（x、y、颜色索引一起交换） ----
+    def cswap(xa, ya, ca, xb, yb, cb):
+        with k.if_(ya > yb):
+            k.set(tmp_sort, xa)
+            k.set(xa, xb)
+            k.set(xb, tmp_sort)
+            k.set(tmp_sort, ya)
+            k.set(ya, yb)
+            k.set(yb, tmp_sort)
+            k.set(tmp_sort, ca)
+            k.set(ca, cb)
+            k.set(cb, tmp_sort)
+
+    cswap(xA, yA, ciA, xB, yB, ciB)
+    cswap(xB, yB, ciB, xC, yC, ciC)
+    cswap(xA, yA, ciA, xB, yB, ciB)
+
+    _st(k, yA, SYA)
+    _st(k, yC, SYC)
+    _st(k, yB, SYB)
+
+    three = k.const(3)
+    ciA *= three
+    ciB *= three
+    ciC *= three
+    _st(k, ciA, SIDX, 0)
+    _st(k, ciB, SIDX, 1)
+    _st(k, ciC, SIDX, 2)
+
+    # ---- 2) 三条边的斜率与端点 x（fp16），写入 SDY / SCX ----
+    invAB = k.hrecip(k.i2f(yB - yA))
+    _st(k, invAB, SDY, 0)
+    stepAB = _hfma0(k, k.i2f(xB - xA), invAB)
+    xfAB = k.i2f(xA)
+    _st(k, xfAB, SCX, 0)
+    _st(k, stepAB, SCX, 3)
+
+    invBC = k.hrecip(k.i2f(yC - yB))
+    _st(k, invBC, SDY, 2)
+    stepBC = _hfma0(k, k.i2f(xC - xB), invBC)
+    xfBC = k.i2f(xB)
+    _st(k, stepBC, SCX, 4)
+    _st(k, xfBC, SCX, 1)
+
+    invAC = k.hrecip(k.i2f(yC - yA))
+    _st(k, invAC, SDY, 1)
+    stepAC = _hfma0(k, k.i2f(xC - xA), invAC)
+    xfAC = k.i2f(xA)
+    _st(k, xfAC, SCX, 2)
+    _st(k, stepAC, SCX, 5)
+
+    # ---- 3) 行循环 ----
+    row = k.mov(yA)
+    lrow = prefix + "ROW"
+    lrow_done = prefix + "ROW_DONE"
+    lpx = prefix + "PX"
+    lpx_done = prefix + "PX_DONE"
+
+    k.label(lrow)
+    yc = _ld(k, SYC)
+    k.braf(lrow_done, row == yc)
+
+    xf_ab = _ldf(k, SCX, 0)
+    xf_bc = _ldf(k, SCX, 1)
+    xf_ac = _ldf(k, SCX, 2)
+    yb = _ld(k, SYB)
+
+    xl = k.new_reg(U16, "xl")
+    with k.if_(row < yb):
+        k.set(xl, k.f2i(xf_ab))
+    with k.else_():
+        k.set(xl, k.f2i(xf_bc))
+    xr = k.f2i(xf_ac)
+    tmp_px = k.new_reg(U16, "swap_px")
+    with k.if_(xl > xr):
+        k.set(tmp_px, xl)
+        k.set(xl, xr)
+        k.set(xr, tmp_px)
+
+    span = xr - xl
+    inv_span = k.new_reg(F16, "inv_span")
+    with k.if_(span == 0):
+        k.set(inv_span, 0.0)
+    with k.else_():
+        k.set(inv_span, k.hrecip(k.i2f(span)))
+
+    addr_l = ((xl << 7) | k.const(0x8000)) | row
+    addr_r = ((xr << 7) | k.const(0x8000)) | row
+    _st(k, addr_r, SCE)
+    t = k.new_reg(F16, "t")
+    k.set(t, 0.0)
+
+    # ---- 4) 右端颜色 cR：沿 AC 边按 tR = (row-yA)*invDyAC 插值 ----
+    tA = k.i2f(row - _ld(k, SYA))
+    inv_ac = _ldf(k, SDY, 1)
+    tR = _hfma0(k, tA, inv_ac)
+    pA = k.address(VCOL) + _ld(k, SIDX, 0)
+    pC = k.address(VCOL) + _ld(k, SIDX, 2)
+
+    aR = k.as_f16(k.ldr(pA, 0))
+    bR = k.as_f16(k.ldr(pC, 0))
+    cR_R = k.hfma(bR - aR, tR, aR)
+    aG = k.as_f16(k.ldr(pA, 1))
+    bG = k.as_f16(k.ldr(pC, 1))
+    cR_G = k.hfma(bG - aG, tR, aG)
+    aB = k.as_f16(k.ldr(pA, 2))
+    bB = k.as_f16(k.ldr(pC, 2))
+    cR_B = k.hfma(bB - aB, tR, aB)
+    _st(k, cR_R, SCL, 0)
+    _st(k, cR_G, SCL, 1)
+    _st(k, cR_B, SCL, 2)
+
+    # ---- 5) 左端颜色 cL：row<yB 用 AB 边，否则用 BC 边 ----
+    cL_R = k.new_reg(F16, "clr")
+    cL_G = k.new_reg(F16, "clg")
+    cL_B = k.new_reg(F16, "clb")
+    with k.if_(row < yb):
+        tAB = _hfma0(k, k.i2f(row - _ld(k, SYA)), _ldf(k, SDY, 0))
+        pa = k.address(VCOL) + _ld(k, SIDX, 0)
+        pb = k.address(VCOL) + _ld(k, SIDX, 1)
+        ar = k.as_f16(k.ldr(pa, 0))
+        br = k.as_f16(k.ldr(pb, 0))
+        k.set(cL_R, k.hfma(br - ar, tAB, ar))
+        ag = k.as_f16(k.ldr(pa, 1))
+        bg = k.as_f16(k.ldr(pb, 1))
+        k.set(cL_G, k.hfma(bg - ag, tAB, ag))
+        ab = k.as_f16(k.ldr(pa, 2))
+        bb = k.as_f16(k.ldr(pb, 2))
+        k.set(cL_B, k.hfma(bb - ab, tAB, ab))
+    with k.else_():
+        tBC = _hfma0(k, k.i2f(row - yb), _ldf(k, SDY, 2))
+        pb2 = k.address(VCOL) + _ld(k, SIDX, 1)
+        pc2 = k.address(VCOL) + _ld(k, SIDX, 2)
+        br2 = k.as_f16(k.ldr(pb2, 0))
+        cr2 = k.as_f16(k.ldr(pc2, 0))
+        k.set(cL_R, k.hfma(cr2 - br2, tBC, br2))
+        bg2 = k.as_f16(k.ldr(pb2, 1))
+        cg2 = k.as_f16(k.ldr(pc2, 1))
+        k.set(cL_G, k.hfma(cg2 - bg2, tBC, bg2))
+        bb2 = k.as_f16(k.ldr(pb2, 2))
+        cb2 = k.as_f16(k.ldr(pc2, 2))
+        k.set(cL_B, k.hfma(cb2 - bb2, tBC, bb2))
+
+    # ---- 6) 颜色差：dc = cR - cL；恢复 addrEnd ----
+    rr = k.as_f16(k.ldr(k.address(SCL), 0))
+    dcR = rr - cL_R
+    rg = k.as_f16(k.ldr(k.address(SCL), 1))
+    dcG = rg - cL_G
+    rb = k.as_f16(k.ldr(k.address(SCL), 2))
+    dcB = rb - cL_B
+    addr_end = _ld(k, SCE)
+
+    # ---- 7) 行内像素循环：c = cL + dc*t，t 每像素 += invSpan ----
+    k.label(lpx)
+    k.braf(lpx_done, addr_end < addr_l)
+    rv = k.f2i(k.hfma(dcR, t, cL_R)) << 11
+    gv = k.f2i(k.hfma(dcG, t, cL_G)) << 5
+    packed = rv | gv
+    packed = packed | k.f2i(k.hfma(dcB, t, cL_B))
+    k.str(packed, addr_l, 0)
+    addr_l += k.const(128)
+    t += inv_span
+    k.bra(lpx)
+    k.label(lpx_done)
+
+    # ---- 8) 边端点 x 累加 step，写回 SCX；row++ ----
+    bx = k.address(SCX)
+    a0 = k.as_f16(k.ldr(bx, 0))
+    a0 += k.as_f16(k.ldr(bx, 3))
+    k.str(a0, bx, 0)
+    a1 = k.as_f16(k.ldr(bx, 1))
+    a1 += k.as_f16(k.ldr(bx, 4))
+    k.str(a1, bx, 1)
+    a2 = k.as_f16(k.ldr(bx, 2))
+    a2 += k.as_f16(k.ldr(bx, 5))
+    k.str(a2, bx, 2)
+    row += k.const(1)
+    k.bra(lrow)
+    k.label(lrow_done)
+    k.sync()

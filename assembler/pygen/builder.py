@@ -341,6 +341,20 @@ class Kernel:
         self._emit("HCVT", [d, vx, 8], (d,), (vx,))
         return d
 
+    def as_f16(self, bits):
+        """位重解释：U16 寄存器位模式 → F16 vreg（MOV d s）。"""
+        v = self._v(bits, U16)
+        d = self._new_vreg(F16, "as_f16")
+        self._emit("MOV", [d, v], (d,), (v,))
+        return d
+
+    def as_u16(self, value):
+        """位重解释：F16 vreg → U16 vreg（MOV d s）。"""
+        v = self._v(value, F16)
+        d = self._new_vreg(U16, "as_u16")
+        self._emit("MOV", [d, v], (d,), (v,))
+        return d
+
     def sel(self, a, b, cond):
         """条件选择：cond 成立取 a 否则取 b（SEL d a b code）。"""
         va = self._v(a, U16)
@@ -386,8 +400,11 @@ class Kernel:
         raise BuildError("访存偏移必须是 U16 VReg 或整数: %r" % (off,))
 
     def str(self, data, base, off=0):
-        """写内存：STR data base offset。"""
-        vd = self._v(data, U16)
+        """写内存：STR data base offset（data 可为 U16 或 F16 vreg，按位模式写半字）。"""
+        if isinstance(data, VReg) and data._k is self:
+            vd = data
+        else:
+            vd = self._v(data, U16)
         vb = self._v(base, U16)
         vo, _ = self._mem_offset(off)
         self._emit("STR", [vd, vb, vo], (), (vd, vb, vo))

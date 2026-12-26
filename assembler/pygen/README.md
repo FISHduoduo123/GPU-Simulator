@@ -1,4 +1,4 @@
-# pygen —— 渲染管线的 Python 汇编生成器（v0.1）
+# pygen —— 渲染管线的 Python 汇编生成器（v0.2）
 
 Python 里以「像汇编的 Python」编写 GPU kernel：每条调用**立即**追加一条带虚拟寄存器的 IR 指令，
 最后统一做线性扫描寄存器分配并输出 `.asm` 文本。24bit 编码、内存布局、SYNC 静态检查、`.hex`
@@ -19,9 +19,10 @@ python assembler/py/assembler.py work/pygen/tri_flat_gen.asm work/pygen/tri_flat
 python -m unittest discover -s assembler/pygen/tests -t assembler
 ```
 
-v0.1 的验收：生成的 `tri_flat_gen.asm` 能被 `assembler/py/assembler.py` 无告警编译，并在
-`assembler/sim3d.py` 解释器上跑出与手写 `render3d/kernels/tri_flat.asm` **逐半字相同**的帧缓冲
-（0x8000–0xFFFF，8851 个非零像素，0 差异）。
+验收（golden，均在 `assembler/sim3d.py` 解释器上逐半字比较帧缓冲 0x8000–0xFFFF）：
+
+- v0.1 `tri_flat_gen.py` ↔ 手写 `tri_flat.asm`：8851 个非零像素，0 差异
+- v0.2 `tri_gouraud_gen.py` ↔ 手写 `tri.asm`：8851 个非零像素、2021 种颜色，0 差异
 
 ## 示例
 
@@ -60,6 +61,7 @@ k.write_asm("tri_flat_gen.asm")
   （偏移字段 f4 是寄存器号：整数字面量会自动物化为常量 vreg）
 - 特殊来源：`k.tid()`、`k.warp_id()`、`k.block_x()/block_y()`、`k.grid_x()/grid_y()`（MOV type 1..6）
 - 数据：`k.data(name, values)` → `.half`，`k.space(name, n)` → `.space n`
+- 位重解释：`k.as_f16(u16)` / `k.as_u16(f16)`（MOV d s，用作内存表 fp16 值进出）
 - 输出：`k.emit(annotate=False) -> str`、`k.write_asm(path)`
 
 ### 组件（`pygen.components`）
@@ -67,6 +69,11 @@ k.write_asm("tri_flat_gen.asm")
 - `fb.clear(k, tid)`：16 线程协作清屏（每线程 2048 半字、步长 16 半字；`addr = 0x8000 + (tid>>8) + ((tid&255)<<1) + (block_x<<2) + (block_y<<3)`），结束 `SYNC`
 - `fb.refresh(k)`：`STR 1 → 0x0000`（REFRESH）
 - `raster.flat_triangle(k, v0, v1, v2, color)`：平直着色三角形（顶点 y 排序 → fp16 边斜率 → 行/span 循环写 RGB565），结束 `SYNC`；输入可为 int 字面量或 U16 VReg
+- `raster.gouraud_triangle(k, v0, v1, v2, colors, prefix="")`（v0.2）：Gouraud 着色三角形（对齐手写 `render3d/kernels/tri.asm`）。`colors` 为三顶点 `(r,g,b)` fp16 数值；自动声明 `.DATA` 表 `VCOL/SCX/SYA/SYB/SYC/SIDX/SDY/SCL/SCE`；结束时 `SYNC`（REFRESH 由调用方发射）
+- `fb.rearm(k)`（v0.2）：写 `0x0000 = 0`，重臂 REFRESH（每帧开头）
+- `fb.refresh(k)`：`STR 1 → 0x0000`（REFRESH）
+- `lut.sin_cos_tables(n=64)` / `lut.add_rotation_tables(k, n=64)`（v0.2）：fp16 `COSTAB`/`SINTAB` 自动生成，默认 64 项与 `spin.asm` 的表示逐位一致
+- `frame.frame_tick(k, tid, name="FRAME")` / `frame.frame_read(k, name)` / `frame.global_tid(k, tid)`（v0.2）：帧计数器（仅全局 tid==0 的线程 +1，`SEL` 实现）；自链下一帧由 `Kernel(name, ..., next_kernel=name)` 生成 `next_kernel`
 
 ## 约束
 
@@ -86,9 +93,12 @@ k.write_asm("tri_flat_gen.asm")
 | `test_regalloc.py` | 不相交区间复用、重叠区区分、循环携带值、寄存器耗尽报错、池范围 |
 | `test_emit.py` | 头部/.CONFIG/指令文本、annotate 注释、MOV 特殊寄存器与访存操作数 |
 | `test_compile.py` | 示例生成的 `.asm` 经 `assembler/py/assembler.py` 编译成功且无告警 |
-| `test_golden.py` | `sim3d.py` 解释器跑手写与生成两版 `.hex`，帧缓冲逐半字相等 |
+| `test_golden.py` | `sim3d.py` 解释器跑手写与生成两版 `.hex`，帧缓冲逐半字相等（tri_flat） |
+| `test_gouraud.py` | Gouraud 组件 helper、参数校验；生成 `tri_gouraud_gen.asm` 与手写 `tri.asm` 在 `sim3d.py` 上帧缓冲逐半字相等（8851 非零像素、2021 色） |
+| `test_lut_frame.py` | LUT 与 `spin.asm` 的 COSTAB/SINTAB 逐位相等、`add_rotation_tables` 重复/非法表长报错；`frame_tick/frame_read/fb.rearm` 发射与编译（含自链 `next_kernel`） |
 
 ## 版本与后续
 
-- v0.1（本版）：骨架 + 线性扫描 + `fb`/`raster` flat 三角 + tri_flat 对拍
-- v0.2+：Gouraud、旋转 LUT 自动生成、帧循环自链、z 排序（画家算法）、复刻 tetra/spin
+- v0.1：骨架 + 线性扫描 + `fb`/`raster` flat 三角 + tri_flat 对拍
+- v0.2（本版）：`gouraud_triangle`（与手写 tri.asm 帧缓冲 0 差异）+ 旋转 LUT 自动生成（与 spin.asm 逐位一致）+ `frame_tick`/`fb.rearm` 帧循环部件 + 自链 `next_kernel`
+- v0.3+：z 排序（画家算法）部件、矩阵/投影部件、复刻 tetra → spin（用 pygen 完整重写手写内核）

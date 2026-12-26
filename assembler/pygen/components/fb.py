@@ -43,3 +43,9 @@ def refresh(k):
     one = k.const(1)
     zero = k.const(0)
     k.str(one, zero, 0)
+
+
+def rearm(k):
+    """重臂 REFRESH：写 0x0000 = 0（0→1 边沿才触发上屏，每帧开头调用）。"""
+    zero = k.const(0)
+    k.str(zero, zero, 0)
