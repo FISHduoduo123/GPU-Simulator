@@ -2,9 +2,49 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<title>Pipeline Studio</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pipeline Studio · GPU 渲染管线工作台</title>
+<link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
-<p>Pipeline Studio 加载中…</p>
+<header id="topbar">
+  <div id="brand">Pipeline Studio <span class="sub">GPU 渲染管线工作台</span></div>
+  <div id="actions">
+    <button id="btn-run" type="button" class="primary">运行管线</button>
+    <button id="btn-example" type="button">加载示例</button>
+    <button id="btn-import" type="button">导入 JSON</button>
+    <button id="btn-export" type="button">导出 JSON</button>
+    <button id="btn-clear" type="button">清空画布</button>
+  </div>
+  <input type="file" id="file-import" accept=".json,application/json" hidden>
+  <div id="run-status" role="status" aria-live="polite"></div>
+</header>
+
+<main id="workspace">
+  <aside id="palette">
+    <h2>节点调色板</h2>
+    <p class="hint">拖到画布，或点「添加」加入链尾。</p>
+    <div id="palette-list"></div>
+  </aside>
+
+  <section id="canvas-wrap">
+    <div id="canvas" tabindex="0">
+      <svg id="edges" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"></svg>
+      <div id="nodes-layer"></div>
+      <div id="canvas-empty" class="empty-tip">从左侧调色板拖入节点，开始搭建管线</div>
+    </div>
+    <footer id="filmstrip">
+      <div id="film-title">阶段预览</div>
+      <div id="film-track"></div>
+    </footer>
+  </section>
+
+  <aside id="inspector">
+    <h2>属性检查器</h2>
+    <div id="inspector-body"><p class="hint">选中画布上的节点后，在这里查看大图与参数。</p></div>
+  </aside>
+</main>
+
+<script src="/static/app.js" defer></script>
 </body>
 </html>
