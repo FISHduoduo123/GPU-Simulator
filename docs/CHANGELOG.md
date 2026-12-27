@@ -103,3 +103,8 @@
 - 2026-12-24：**CI 修复**——Clippy 步骤从 MSYS2（mingw-w64-rust，clippy 版本与本地不一致导致 `-D warnings` 误报）切换为 rustup 官方 stable + rust-mingw 组件；`.cargo/config.toml` 链接器改为 PATH 中的 `x86_64-w64-mingw32-gcc`（rustup rust-mingw 与 MSYS2 mingw64 均提供，去掉本机绝对路径依赖）；本地 `cargo build/test --workspace --locked` 全绿。
 - 2026-12-24：**CI 修复**——Clippy 步骤从 MSYS2（mingw-w64-rust，clippy 版本与本地不一致导致 `-D warnings` 误报）切换为 rustup 官方 stable + rust-mingw 组件；`.cargo/config.toml` 链接器改为 PATH 中的 `x86_64-w64-mingw32-gcc`（rustup rust-mingw 与 MSYS2 mingw64 均提供，去掉本机绝对路径依赖）；并按 stable clippy(rustc 1.100.1) 修复 8 处新 lint（bru/gpu/system/memory/main 迭代器化改写）后 `-D warnings` 全绿；本地 `cargo build/test --workspace --locked`、`gpu.exe run` 冒烟（tri_flat.hex 71825 周期 done，与改动前一致）验证通过。
 - 2026-12-24：**v0.1.2 发布**——版本号 0.1.1 → 0.1.2（Cargo.toml / Cargo.lock）；`packaging/build_release.ps1` 打包产出 `dist/gpu-v0.1.2-windows-x64.zip`（gpu.exe + README.md + LICENSE，SHA256 016941DFEC527E70EDAFA47B82B06AEDC07091D8DD2D5A5C1FC80ECA02CBD22E）；README / packaging/README 版本引用同步 0.1.2。自 v0.1.1 以来无模拟器行为变更（工程化/文档/汇编器静态检查为主，详见发布说明 `work/release_notes_v0.1.2.md`）。
+- 2026-12-27：**pygen v0.5——背面剔除 + 屏幕裁剪**（针对渲染管线已知限制）。
+  - 背面剔除（`solid.painter_loop(k, frame, cull=False)`，默认关）：逐面用屏幕有符号面积判朝向，背面跳过填充与其 SYNC；凸体上剔除背面不改变可见画面（全 0 差异）且显著减少填充指令。
+  - 屏幕裁剪（`raster.flat_triangle` / `gouraud_triangle`）：行钳到 [0,127]、span 与 [0,255] 相交才填充并钳 x；越界三角形不再环绕写坏地址。
+  - 修复 builder 嵌套 `if_`（无 else）未闭合的既有 bug（根因：`_IfCtx.__exit__` 只置 then_done 不弹栈，嵌套时外层 `frames[-1] is f` 不成立而跳过闭合；修法：`__exit__` 先 `_touch()` 关闭体内已完成的无 else if 帧，三个 context manager 统一，向后兼容）。
+  - 新增 `test_cull.py`（culled==手写 0 差异 + 指令数下降）、`test_clip.py`（越界 X/Y 三角形帧缓冲为空、屏内三角形正常绘制）；全部 4 个示例对拍仍 0 差异。

@@ -25,6 +25,24 @@ def _coord(k, value):
     return k.const(value & 0xFFFF)
 
 
+# 屏幕边界（256×128，addr = 0x8000 | (x<<7) | y）。像素地址要求 x∈[0,255]、y∈[0,127]，
+# 越界会环绕写到错误地址。裁剪 = 行钳到 [0,127]、span 与 [0,255] 相交才填充并钳 x。
+SCREEN_X_MAX = 255
+SCREEN_Y_MAX = 127
+
+
+def _clip_span_x(k, xl, xr):
+    """把 span 端点钳到 [0, 255]（原地更新 xl/xr；调用前须已确认 span 与屏幕相交）。"""
+    with k.if_(xl < k.const(0)):
+        k.set(xl, k.const(0))
+    with k.if_(xl > k.const(SCREEN_X_MAX)):
+        k.set(xl, k.const(SCREEN_X_MAX))
+    with k.if_(xr < k.const(0)):
+        k.set(xr, k.const(0))
+    with k.if_(xr > k.const(SCREEN_X_MAX)):
+        k.set(xr, k.const(SCREEN_X_MAX))
+
+
 def flat_triangle(k, v0, v1, v2, color):
     """在 kernel ``k`` 中发射一个平直着色三角形的光栅化代码。
 
@@ -82,11 +100,17 @@ def flat_triangle(k, v0, v1, v2, color):
             k.set(xr, tmp_px)
 
         base = k.const(0x8000)
-        addr_l = ((xl << 7) | base) | row
-        addr_r = ((xr << 7) | base) | row
-        with k.while_(addr_r >= addr_l):
-            k.str(col, addr_l, k.const(0))
-            addr_l += k.const(128)
+        # 屏幕裁剪：行须在 [0,127] 且 span 与 [0,255] 相交，才钳 x 并填充；否则整行跳过。
+        with k.if_(row >= k.const(0)):
+            with k.if_(row <= k.const(SCREEN_Y_MAX)):
+                with k.if_(xl <= k.const(SCREEN_X_MAX)):
+                    with k.if_(xr >= k.const(0)):
+                        _clip_span_x(k, xl, xr)
+                        addr_l = ((xl << 7) | base) | row
+                        addr_r = ((xr << 7) | base) | row
+                        with k.while_(addr_r >= addr_l):
+                            k.str(col, addr_l, k.const(0))
+                            addr_l += k.const(128)
         left_ab += step_ab
         right_ac += step_ac
         left_bc += step_bc
@@ -252,6 +276,9 @@ def gouraud_triangle(k, v0, v1, v2, colors, prefix=""):
         k.set(xl, xr)
         k.set(xr, tmp_px)
 
+    # 屏幕裁剪：span 端点钳到 [0,255]（行有效守卫在像素循环处）。
+    _clip_span_x(k, xl, xr)
+
     span = xr - xl
     inv_span = k.new_reg(F16, "inv_span")
     with k.if_(span == 0):
@@ -328,11 +355,14 @@ def gouraud_triangle(k, v0, v1, v2, colors, prefix=""):
     # ---- 7) 行内像素循环：c = cL + dc*t，t 每像素 += invSpan ----
     k.label(lpx)
     k.braf(lpx_done, addr_end < addr_l)
-    rv = k.f2i(k.hfma(dcR, t, cL_R)) << 11
-    gv = k.f2i(k.hfma(dcG, t, cL_G)) << 5
-    packed = rv | gv
-    packed = packed | k.f2i(k.hfma(dcB, t, cL_B))
-    k.str(packed, addr_l, 0)
+    # 屏幕裁剪：仅当行在 [0,127] 内才写像素；越界行跳过写入（循环照常推进）。
+    with k.if_(row >= k.const(0)):
+        with k.if_(row <= k.const(SCREEN_Y_MAX)):
+            rv = k.f2i(k.hfma(dcR, t, cL_R)) << 11
+            gv = k.f2i(k.hfma(dcG, t, cL_G)) << 5
+            packed = rv | gv
+            packed = packed | k.f2i(k.hfma(dcB, t, cL_B))
+            k.str(packed, addr_l, 0)
     addr_l += k.const(128)
     t += inv_span
     k.bra(lpx)

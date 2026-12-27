@@ -494,6 +494,9 @@ class _IfCtx:
     def __exit__(self, et, ev, tb):
         k = self.k
         f = self.frame
+        # 先关闭体内已完成的「无 else 的 if」帧，否则嵌套 if_ 时外层 __exit__ 会因
+        # frames[-1] 不是自己而跳过闭合，留下未闭合帧（seal 报「未闭合的控制流」）。
+        k._touch()
         if f is not None and k._frames and k._frames[-1] is f:
             k._append("BRA", [f["end"], 0])
             k._append_label(f["else"])
@@ -523,6 +526,7 @@ class _ElseCtx:
     def __exit__(self, et, ev, tb):
         k = self.k
         f = self.frame
+        k._touch()  # 关闭 else 体内已完成的无 else if 帧（支持嵌套）
         if f is not None and k._frames and k._frames[-1] is f:
             k._append_label(f["end"])
             k._frames.pop()
@@ -548,6 +552,7 @@ class _WhileCtx:
     def __exit__(self, et, ev, tb):
         k = self.k
         f = self.frame
+        k._touch()  # 关闭循环体内已完成的无 else if 帧（支持嵌套）
         if f is not None and k._frames and k._frames[-1] is f:
             k._append("BRA", [f["top"], 0])
             k._append_label(f["end"])

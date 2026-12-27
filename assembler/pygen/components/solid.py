@@ -181,6 +181,26 @@ def painter_sort(k):
         i += k.const(1)
 
 
+# ---------------------------------------------------------------------- 背面剔除
+def _face_signed_area(k, f):
+    """第 f 面三顶点（FACETAB 顺序）屏幕有符号面积 2A = (x1−x0)(y2−y0) − (x2−x0)(y1−y0)。
+
+    屏幕坐标：x 向右、y 向下。正/负号对应绕序，用于背面剔除。顶点屏幕坐标取自
+    投影结果 VSCR（FACETAB 存的即是 4·vi 的 VSCR 偏移）。
+    """
+    p = _ld(k, "FACETAB", 3 * f)
+    p1 = _ld(k, "FACETAB", 3 * f + 1)
+    p2 = _ld(k, "FACETAB", 3 * f + 2)
+    vscr = _tab(k, "VSCR")
+    x0 = k.ldr(vscr, p)
+    y0 = k.ldr(vscr, p + 1)
+    x1 = k.ldr(vscr, p1)
+    y1 = k.ldr(vscr, p1 + 1)
+    x2 = k.ldr(vscr, p2)
+    y2 = k.ldr(vscr, p2 + 1)
+    return (x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0)
+
+
 # ---------------------------------------------------------------------- 每面绘制
 def _unpack_color(k, packed):
     """RGB565 半字 → (R, G, B) 三个 fp16 vreg（对齐手写解包：>>11&31、>>5&63、&31 → I2F）。"""
@@ -403,8 +423,14 @@ def draw_face(k, f, base):
 
 
 # ---------------------------------------------------------------------- 完整画家循环
-def painter_loop(k, frame):
-    """清屏后：帧自增 → 投影 → 排序 → 逐面填充（画家顺序远→近）→ SYNC → REFRESH → DONE。"""
+def painter_loop(k, frame, cull=False):
+    """清屏后：帧自增 → 投影 → 排序 → 逐面填充（画家顺序远→近）→ SYNC → REFRESH → DONE。
+
+    ``cull=True`` 时开启背面剔除：逐面先算屏幕有符号面积，背面（朝向背离观察者）的面
+    跳过填充与其 SYNC。凸体上剔除背面不改变可见画面（背面本就被正面遮挡），但能显著
+    减少填充指令。朝向判断依赖投影后的屏幕坐标，所有 warp 冗余计算结果一致，故剔除
+    决策在 warp 间统一，SYNC 仍按相同程序序被全体 warp 经过。
+    """
     from . import fb, frame as _frame
 
     # 投影 + 排序（ frame 为 frame_tick 返回的自增帧号；hand 等效于 LDR FRAME 后的帧号）
@@ -422,8 +448,15 @@ def painter_loop(k, frame):
     f = _scr_ld(k, 16 + kk)
     base = k.sel(k.const(1), k.const(0), f >= k.const(8))
     _scr_st(k, base, 93)
-    draw_face(k, f, base)
-    k.sync()
+    if cull:
+        # 背面剔除：有符号面积 > 0 判为背面，跳过填充与 SYNC（全体 warp 决策一致）。
+        area = _face_signed_area(k, f)
+        with k.if_(area <= k.const(0)):
+            draw_face(k, f, base)
+            k.sync()
+    else:
+        draw_face(k, f, base)
+        k.sync()
     kk2 = _scr_ld(k, 60)
     _scr_st(k, kk2 + k.const(1), 60)
     k.bra(loop_top)
