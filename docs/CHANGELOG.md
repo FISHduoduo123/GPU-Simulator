@@ -108,3 +108,10 @@
   - 屏幕裁剪（`raster.flat_triangle` / `gouraud_triangle`）：行钳到 [0,127]、span 与 [0,255] 相交才填充并钳 x；越界三角形不再环绕写坏地址。
   - 修复 builder 嵌套 `if_`（无 else）未闭合的既有 bug（根因：`_IfCtx.__exit__` 只置 then_done 不弹栈，嵌套时外层 `frames[-1] is f` 不成立而跳过闭合；修法：`__exit__` 先 `_touch()` 关闭体内已完成的无 else if 帧，三个 context manager 统一，向后兼容）。
   - 新增 `test_cull.py`（culled==手写 0 差异 + 指令数下降）、`test_clip.py`（越界 X/Y 三角形帧缓冲为空、屏内三角形正常绘制）；全部 4 个示例对拍仍 0 差异。
+- 2026-12-27：**pygen v0.6——生成代码优化 pass**（`assembler/pygen/optimize.py`，在 `seal()` 后、regalloc 前对扁平 IR 做语义保持变换）。
+  - 自指 MOV 消除：`MOV d d` 直接丢弃。
+  - 复制传播（copy propagation）：`MOV d s` 且 `d`/`s` 均为单写 vreg —— 把 `d` 的所有使用点替换为 `s` 并删除该 MOV；`s` 单写保证其值全程稳定，跨分支/循环替换安全。
+  - 死代码消除：目标全死且无副作用的纯指令丢弃；绝不丢弃 LABEL/STR/LDR/BRA/BRAF/SYNC/DONE/HLT/NOP 与 **SUB**（SUB 是 ZF/NF 标志唯一来源，BRAF/SEL 依赖它）。
+  - emit 层兜底：`MOV` 两操作数分配到同一物理寄存器（`MOV rN rN`）时省略发射（区间不重叠 ⇒ 语义零影响）。
+  - 效果：`spin_gen` 1216 → 1145 条指令、MOV 117 → 46 条、自指 MOV 71 → 0；`tri_gouraud` 464 → 427、`tetra` 589 → 557、`tri_flat` 173 → 169。全部 golden 对拍帧缓冲仍逐半字 0 差异。
+  - 新增 `tests/test_optimize.py`（自指 MOV、复制传播、死代码、swap 不得误消除、幂等）；受影响的既有单元测试改为显式消费结果以保持指令不被消除。共 56 测试全绿。

@@ -460,10 +460,12 @@ class Kernel:
         self._sealed = True
 
     def emit(self, annotate=False):
-        """封口 → 线性扫描 → 返回 `.asm` 文本。"""
+        """封口 → 优化 → 线性扫描 → 返回 `.asm` 文本。"""
         from . import emit as _emit, regalloc
+        from . import optimize as _optimize
 
         self.seal()
+        _optimize.optimize(self)
         regmap = regalloc.allocate(self)
         return _emit.render(self, regmap, annotate=annotate)
 

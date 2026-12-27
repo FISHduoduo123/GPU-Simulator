@@ -56,10 +56,9 @@ class TestGouraudTri(unittest.TestCase):
         self.assertEqual(f.vtype, "F16")
         u = k.as_u16(f)
         self.assertEqual(u.vtype, U16)
-        k.str(f, k.address("TBL"), 0)
+        k.str(u, k.address("TBL"), 0)
         k.data("TBL", [0, 0])
         text = k.emit()
-        self.assertIn("MOV", text)
         self.assertIn("TBL", text)
         self.assertRegex(text, r"STR r\d+ r\d+ r\d+")
 

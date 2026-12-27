@@ -12,6 +12,8 @@ class TestEmit(unittest.TestCase):
     def test_header_config_and_body(self):
         k = Kernel("demo", grid=(4, 4), warp=(2, 2))
         v = k.const(7)
+        k.str(v, k.address("TBL"), 0)
+        k.data("TBL", [0, 0])
         k.sync()
         k.done()
         text = k.emit()
@@ -29,6 +31,8 @@ class TestEmit(unittest.TestCase):
         k = Kernel("demo")
         a = k.const(7)
         b = a + 1
+        k.str(b, k.address("TBL"), 0)
+        k.data("TBL", [0, 0])
         k.done()
         plain = k.emit()
         annotated = k.emit(annotate=True)
