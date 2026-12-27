@@ -59,6 +59,8 @@ class Kernel:
         self._label_n = 0
         self._label_names = set()
         self._frames = []
+        self._protected_vregs = set()  # 溢出物化引入的辅助 vreg，禁止再次溢出
+        self._spill_lane_base = None  # 首次溢出时构建的 lane 基址指令块 + 基址 vreg（复用，不重建）
         self._sealed = False
 
     # ------------------------------------------------------------------ 发射
@@ -460,13 +462,25 @@ class Kernel:
         self._sealed = True
 
     def emit(self, annotate=False):
-        """封口 → 优化 → 线性扫描 → 返回 `.asm` 文本。"""
+        """封口 → 优化 → 线性扫描（溢出）→ 返回 `.asm` 文本。"""
         from . import emit as _emit, regalloc
         from . import optimize as _optimize
+        from . import spill as _spill
 
         self.seal()
         _optimize.optimize(self)
-        regmap = regalloc.allocate(self)
+        # 溢出循环：每次按最久活跃区间溢出一批 vreg，再重跑线性扫描。
+        # 溢出后的 LDR/STR 本身也要寄存器（瞬态），所以可能需要多轮。
+        regmap, spill_info = {}, {}
+        slot_offset = 0  # 全局槽位基址：跨轮递增，避免槽位冲突
+        for _round in range(64):
+            regmap, spill_info = regalloc.allocate(self, allow_spill=True, slot_offset=slot_offset)
+            if not spill_info:
+                break
+            _spill.apply(self, spill_info)
+            slot_offset = max(spill_info.values()) + 1
+        else:
+            raise BuildError("寄存器溢出循环未收敛（64 轮仍需溢出）")
         return _emit.render(self, regmap, annotate=annotate)
 
     def write_asm(self, path, annotate=False):

@@ -1,4 +1,10 @@
-"""线性扫描寄存器分配：虚拟寄存器 → r0..r15（16 个，与手写 render3d 内核一致）。"""
+"""线性扫描寄存器分配：虚拟寄存器 → r0..r15（16 个，与手写 render3d 内核一致）。
+
+``allocate(k)`` 在池耗尽时抛 RegAllocError（默认严格模式）。
+``allocate(k, allow_spill=True)`` 改为按 Poletto-Sarkar 启发式（活跃区间最久者就地溢出）
+把溢出的 vreg 标记成待溢出（不分配物理寄存器），返回 ``(regmap, spill_info)``；
+``spill_info`` 为 {vreg.id: 槽位号}，交给 :mod:`pygen.spill` 物化（STR/LDR + 换入换出寄存器）。
+"""
 
 from .errors import RegAllocError
 
@@ -6,8 +12,12 @@ POOL_SIZE = 16
 _TERMINATORS = ("DONE", "DONEF", "HLT", "HLTF", "RET", "REA")
 
 
-def allocate(k):
-    """对 Kernel 的扁平 IR 做 CFG 活跃分析 + 线性扫描，返回 {vreg.id: 物理寄存器号}。"""
+def allocate(k, allow_spill=False, slot_offset=0):
+    """对 Kernel 的扁平 IR 做 CFG 活跃分析 + 线性扫描。
+
+    返回 ``regmap``（vreg.id → 物理寄存器号）；allow_spill=True 时返回
+    ``(regmap, spill_info)``，spill_info 为 {vreg.id: 槽位号}（溢出 vreg 不在 regmap 中）。
+    """
     real = []
     label_pos = {}
     for ins in k.instrs:
@@ -17,7 +27,7 @@ def allocate(k):
             real.append(ins)
     n = len(real)
     if n == 0:
-        return {}
+        return ({}, {}) if allow_spill else {}
 
     # ---- 每条指令的后继 ----
     succ = [[] for _ in range(n)]
@@ -149,6 +159,8 @@ def allocate(k):
     active = []  # (end, vid, phys)，按 end 升序
     free = list(range(POOL_SIZE))
     result = {}
+    spill_info = {}   # vreg.id -> 槽位号（溢出）
+    next_slot = 0
     for vid in order:
         s = start[vid]
         active.sort(key=lambda a: (a[0], a[1]))
@@ -158,11 +170,43 @@ def allocate(k):
         free.sort()
         if not free:
             live = ", ".join("%s[v%d]" % (names.get(a[1], "v%d" % a[1]), a[1]) for a in active)
-            raise RegAllocError(
-                "寄存器不足：物理池 r0-r%d 共 %d 个；当前区间 %s[v%d] [%d, %d] 无空闲寄存器；活跃: %s"
-                % (POOL_SIZE - 1, POOL_SIZE, names.get(vid, "v%d" % vid), vid, s, end[vid], live)
-            )
+            if not allow_spill:
+                raise RegAllocError(
+                    "寄存器不足：物理池 r0-r%d 共 %d 个；当前区间 %s[v%d] [%d, %d] 无空闲寄存器；活跃: %s"
+                    % (POOL_SIZE - 1, POOL_SIZE, names.get(vid, "v%d" % vid), vid, s, end[vid], live)
+                )
+            # Poletto-Sarkar：溢出活跃集合中最久者（其 start 小、end 大）
+            # —— 它最不可能很快用到，溢出它收益最大。
+            # 受保护的 vreg（溢出物化引入的辅助寄存器）绝不再被溢出。
+            protected = getattr(k, "_protected_vregs", set())
+            cand = None
+            if vid not in protected:
+                cand = (end[vid], vid, None)
+            for a_end, a_vid, a_phys in active:
+                if a_vid in protected:
+                    continue
+                if cand is None or a_end > cand[0]:
+                    cand = (a_end, a_vid, a_phys)
+            if cand is None:
+                live = ", ".join("%s[v%d]" % (names.get(a[1], "v%d" % a[1]), a[1]) for a in active)
+                raise RegAllocError(
+                    "寄存器不足且无可溢出的非保护 vreg：当前区间 %s[v%d] [%d, %d]；活跃: %s"
+                    % (names.get(vid, "v%d" % vid), vid, s, end[vid], live)
+                )
+            spill_vid, spill_phys = cand[1], cand[2]
+            spill_info[spill_vid] = slot_offset + next_slot
+            next_slot += 1
+            if spill_phys is not None:  # 已经分配的活跃 vreg：释放其物理寄存器并从 result 移除
+                active = [a for a in active if a[1] != spill_vid]
+                result.pop(spill_vid, None)
+                free.append(spill_phys)
+                free.sort()
+            # spill_vid 不分配物理寄存器；其它活跃 vreg 继续分配
+            if spill_vid == vid:
+                continue
         phys = free.pop(0)
         result[vid] = phys
         active.append((end[vid], vid, phys))
+    if allow_spill:
+        return result, spill_info
     return result
