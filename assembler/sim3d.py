@@ -54,6 +54,23 @@ def load_hex(path):
             M[base + i] = int(w, 16)
 
 
+def _cond_ok(cond):
+    """条件码判定（ZF/NF 取自最近一次 SUB/CMP）：0 EQ,1 NE,2 LT,3 GT,4 LE,5 GE。"""
+    if cond == 0:
+        return ZF == 1
+    if cond == 1:
+        return ZF == 0
+    if cond == 2:
+        return NF == 1
+    if cond == 3:
+        return NF == 0 and ZF == 0
+    if cond == 4:
+        return NF == 1 or ZF == 1
+    if cond == 5:
+        return NF == 0
+    raise RuntimeError("cond %d" % cond)
+
+
 def step():
     global PC, ZF, NF
     hi = M[PC & 0xFFFF]
@@ -86,13 +103,8 @@ def step():
         imm = (f2 << 12) | (f3 << 8) | (f4 << 4) | f5
         R[f1] = imm
         return True
-    if op == 0x3:          # SEL
-        cond = f5
-        a = s16(R[f2])
-        b = s16(R[f3])
-        ok = {
-            0: a == 0, 1: a != 0, 2: a < 0, 3: a > 0, 4: a <= 0, 5: a >= 0,
-        }.get(cond, False)
+    if op == 0x3:          # SEL：rx <- cond ? a : b（cond 取自最近一次 SUB/CMP 的标志）
+        ok = _cond_ok(f5)
         R[f1] = R[f2] if ok else R[f3]
         return True
     if op == 0x4:          # ALU
@@ -128,9 +140,10 @@ def step():
         else:
             raise RuntimeError("ALU func %d" % func)
         R[f1] = res
-        d = s16(res)
-        ZF = 1 if d == 0 else 0
-        NF = 1 if d < 0 else 0
+        if func == 1:      # 只有 SUB/CMP（func=0001）更新标志（alu_spec §3.2）
+            d = s16(res)
+            ZF = 1 if d == 0 else 0
+            NF = 1 if d < 0 else 0
         return True
     if op == 0x5:          # FPU
         a = f16(np.uint16(R[f2]).view(np.float16))
@@ -167,19 +180,7 @@ def step():
         PC = (I >> 4) & 0xFFFF
         return True
     if op == 0x7:          # BRAF
-        cond = f5
-        ok = False
-        if cond == 0:
-            ok = ZF == 1
-        elif cond == 1:
-            ok = ZF == 0
-        elif cond == 2:
-            ok = NF == 1
-        elif cond == 3:
-            ok = (NF == 0 and ZF == 0)
-        elif cond == 5:
-            ok = NF == 0
-        if ok:
+        if _cond_ok(f5):
             PC = (I >> 4) & 0xFFFF
         return True
     if op == 0xA:          # MEM
@@ -192,6 +193,8 @@ def step():
         return True
     if op == 0xB:          # SYNC
         return True
+    if op == 0xC:          # HLT / HLTF
+        return False
     if op == 0xE:          # DONE
         return False
     raise RuntimeError("op %X at PC=%04X" % (op, PC - 2))

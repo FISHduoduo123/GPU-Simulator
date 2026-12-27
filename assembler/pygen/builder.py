@@ -423,6 +423,9 @@ class Kernel:
     def done(self):
         self._emit("DONE")
 
+    def hlt(self):
+        self._emit("HLT")
+
     def nop(self):
         self._emit("NOP")
 

@@ -1,4 +1,4 @@
-# pygen —— 渲染管线的 Python 汇编生成器（v0.2）
+# pygen —— 渲染管线的 Python 汇编生成器（v0.3）
 
 Python 里以「像汇编的 Python」编写 GPU kernel：每条调用**立即**追加一条带虚拟寄存器的 IR 指令，
 最后统一做线性扫描寄存器分配并输出 `.asm` 文本。24bit 编码、内存布局、SYNC 静态检查、`.hex`
@@ -23,6 +23,7 @@ python -m unittest discover -s assembler/pygen/tests -t assembler
 
 - v0.1 `tri_flat_gen.py` ↔ 手写 `tri_flat.asm`：8851 个非零像素，0 差异
 - v0.2 `tri_gouraud_gen.py` ↔ 手写 `tri.asm`：8851 个非零像素、2021 种颜色，0 差异
+- v0.3 `tetra_gen.py` ↔ 手写 `tetra.asm`：458 像素、6 色线框，0 差异
 
 ## 示例
 
@@ -74,6 +75,8 @@ k.write_asm("tri_flat_gen.asm")
 - `fb.refresh(k)`：`STR 1 → 0x0000`（REFRESH）
 - `lut.sin_cos_tables(n=64)` / `lut.add_rotation_tables(k, n=64)`（v0.2）：fp16 `COSTAB`/`SINTAB` 自动生成，默认 64 项与 `spin.asm` 的表示逐位一致
 - `frame.frame_tick(k, tid, name="FRAME")` / `frame.frame_read(k, name)` / `frame.global_tid(k, tid)`（v0.2）：帧计数器（仅全局 tid==0 的线程 +1，`SEL` 实现）；自链下一帧由 `Kernel(name, ..., next_kernel=name)` 生成 `next_kernel`
+- `proj.ortho(k, x, y, ox=128, oy=64)`（v0.3）：正交投影 `sx = ox + f2i(x)`、`sy = oy − f2i(y)`，返回 (sx, sy)；x/y 为 F16 vreg 或 float
+- `draw.line(k, x0, y0, x1, y1, color)`（v0.3）：Bresenham 画线（含两端点，SEL 数据选择、无控制发散），逐像素写 `0x8000|(x<<7)|y`；对齐手写 `_edge_draw_` 宏
 
 ## 约束
 
@@ -96,9 +99,11 @@ k.write_asm("tri_flat_gen.asm")
 | `test_golden.py` | `sim3d.py` 解释器跑手写与生成两版 `.hex`，帧缓冲逐半字相等（tri_flat） |
 | `test_gouraud.py` | Gouraud 组件 helper、参数校验；生成 `tri_gouraud_gen.asm` 与手写 `tri.asm` 在 `sim3d.py` 上帧缓冲逐半字相等（8851 非零像素、2021 色） |
 | `test_lut_frame.py` | LUT 与 `spin.asm` 的 COSTAB/SINTAB 逐位相等、`add_rotation_tables` 重复/非法表长报错；`frame_tick/frame_read/fb.rearm` 发射与编译（含自链 `next_kernel`） |
+| `test_tetra.py` | `draw.line` 输入复制/非法类型/水平垂直线；生成 `tetra_gen.asm` 与手写 `tetra.asm` 在 `sim3d.py` 上帧缓冲逐半字相等（458 像素、6 色） |
 
 ## 版本与后续
 
 - v0.1：骨架 + 线性扫描 + `fb`/`raster` flat 三角 + tri_flat 对拍
-- v0.2（本版）：`gouraud_triangle`（与手写 tri.asm 帧缓冲 0 差异）+ 旋转 LUT 自动生成（与 spin.asm 逐位一致）+ `frame_tick`/`fb.rearm` 帧循环部件 + 自链 `next_kernel`
-- v0.3+：z 排序（画家算法）部件、矩阵/投影部件、复刻 tetra → spin（用 pygen 完整重写手写内核）
+- v0.2：`gouraud_triangle`（与手写 tri.asm 帧缓冲 0 差异）+ 旋转 LUT 自动生成（与 spin.asm 逐位一致）+ `frame_tick`/`fb.rearm` 帧循环部件 + 自链 `next_kernel`
+- v0.3（本版）：`proj.ortho` 正交投影 + `draw.line` Bresenham 线框 + `tetra_gen.py`（与手写 tetra.asm 帧缓冲 0 差异）；`Kernel.hlt()` 支持线程 HLT
+- v0.4+：z 排序（画家算法）部件、面表/顶点缓冲部件、用 pygen 完整重写 spin.asm（双轴旋转动画）
