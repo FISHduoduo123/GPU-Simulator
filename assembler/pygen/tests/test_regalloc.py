@@ -47,7 +47,7 @@ class TestLinearScan(unittest.TestCase):
 
     def test_exhaustion_raises(self):
         k = Kernel("t")
-        vals = [k.const(i) for i in range(16)]
+        vals = [k.const(i) for i in range(17)]
         total = vals[0]
         for v in vals[1:]:
             total = total + v
