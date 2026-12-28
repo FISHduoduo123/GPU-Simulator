@@ -1,4 +1,3 @@
-import importlib.util
 import os
 import subprocess
 import sys
@@ -13,15 +12,20 @@ sys.path.insert(0, ASSEMBLER)
 sys.path.insert(0, PY)
 sys.path.insert(0, RENDER3D)
 
+from components import fb, raster  # noqa: E402
+from pygen import Kernel  # noqa: E402
+
 ASSEMBLER_PY = os.path.join(ASSEMBLER, "compiler", "py", "assembler.py")
-EXAMPLE = os.path.join(RENDER3D, "examples", "tri_flat_gen.py")
 
 
-def load_example():
-    spec = importlib.util.spec_from_file_location("pygen_example_tri_flat_gen", EXAMPLE)
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
+def build_tri_flat():
+    k = Kernel("tri_flat_gen", grid=(4, 4), warp=(2, 2))
+    tid = k.tid()
+    fb.clear(k, tid)
+    raster.flat_triangle(k, (32, 110), (224, 110), (128, 16), color=0x07E0)
+    fb.refresh(k)
+    k.done()
+    return k
 
 
 def compile_asm(asm_text, out_dir, stem):
@@ -38,8 +42,7 @@ def compile_asm(asm_text, out_dir, stem):
 
 class TestCompile(unittest.TestCase):
     def test_example_compiles_without_warnings(self):
-        mod = load_example()
-        k = mod.build()
+        k = build_tri_flat()
         text = k.emit()
         self.assertIn(".kernel tri_flat_gen :", text)
         with tempfile.TemporaryDirectory() as td:

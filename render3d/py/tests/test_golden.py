@@ -1,4 +1,3 @@
-import importlib.util
 import os
 import subprocess
 import sys
@@ -13,18 +12,23 @@ sys.path.insert(0, ASSEMBLER)
 sys.path.insert(0, PY)
 sys.path.insert(0, RENDER3D)
 
+from components import fb, raster  # noqa: E402
+from pygen import Kernel  # noqa: E402
+
 import sim3d  # noqa: E402
 
 ASSEMBLER_PY = os.path.join(ASSEMBLER, "compiler", "py", "assembler.py")
-EXAMPLE = os.path.join(RENDER3D, "examples", "tri_flat_gen.py")
 HAND_ASM = os.path.join(REPO, "render3d", "asm", "kernels", "tri_flat.asm")
 
 
-def load_example():
-    spec = importlib.util.spec_from_file_location("pygen_example_tri_flat_gen", EXAMPLE)
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
+def build_tri_flat():
+    k = Kernel("tri_flat_gen", grid=(4, 4), warp=(2, 2))
+    tid = k.tid()
+    fb.clear(k, tid)
+    raster.flat_triangle(k, (32, 110), (224, 110), (128, 16), color=0x07E0)
+    fb.refresh(k)
+    k.done()
+    return k
 
 
 def assemble(asm_path, hex_path):
@@ -52,8 +56,7 @@ def run_hex(path, max_instr=3_000_000):
 
 class TestGoldenTriFlat(unittest.TestCase):
     def test_framebuffer_equals_hand_written_tri_flat(self):
-        mod = load_example()
-        gen_text = mod.build().emit()
+        gen_text = build_tri_flat().emit()
         with tempfile.TemporaryDirectory() as td:
             gen_asm = os.path.join(td, "tri_flat_gen.asm")
             with open(gen_asm, "w", encoding="utf-8", newline="\n") as f:

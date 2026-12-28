@@ -141,3 +141,8 @@
   - 新增 `test_zbuffer_integration.py`（3 测试：纹理近先远后被拒、纹理 depth=None 直写回归、Gouraud 显式拒绝 depth）。
   - Gouraud 暂不支持 depth：像素循环峰值活跃 12 寄存器 + Z 测试临时量超 16 个物理寄存器，pygen spill 对循环携带值不收敛（已知局限，已回退该参数，不留崩溃 API）。
   - 54 个非 tempfile 测试全绿。
+- 2026-12-29：**移除 render3d/examples 示例程序**——只保留核心管线（components/sim3d/tests/verify + asm 参考内核）。
+  - 删除 6 个示例（spin_gen/tetra_gen/tri_flat_gen/tri_gouraud_gen/tex_tri_gen/zbuf_gen）。
+  - 5 个依赖示例的测试（test_compile/test_golden/test_gouraud/test_spin/test_tetra）构建函数内联进测试文件，golden 对拍覆盖不变。
+  - assembler/pygen/README.md 快速上手与版本对照表同步（命令改为直接跑测试；示例段改为 API 用法说明）。
+  - 73 个测试错误数不变（7 个既有 tempfile 沙箱问题），54 个非 tempfile 全绿。

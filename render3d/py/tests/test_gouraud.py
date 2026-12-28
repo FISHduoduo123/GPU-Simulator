@@ -1,4 +1,3 @@
-import importlib.util
 import os
 import subprocess
 import sys
@@ -14,20 +13,25 @@ sys.path.insert(0, PY)
 sys.path.insert(0, RENDER3D)
 
 from pygen import Kernel, U16  # noqa: E402
-from components import raster  # noqa: E402
+from components import fb, raster  # noqa: E402
 
 import sim3d  # noqa: E402
 
 ASSEMBLER_PY = os.path.join(ASSEMBLER, "compiler", "py", "assembler.py")
-EXAMPLE = os.path.join(RENDER3D, "examples", "tri_gouraud_gen.py")
 HAND_ASM = os.path.join(REPO, "render3d", "asm", "kernels", "tri.asm")
 
 
-def load_example():
-    spec = importlib.util.spec_from_file_location("pygen_example_tri_gouraud_gen", EXAMPLE)
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
+COLORS = [(31.0, 0.0, 0.0), (0.0, 63.0, 0.0), (0.0, 0.0, 31.0)]
+
+
+def build_tri_gouraud():
+    k = Kernel("tri_gouraud_gen", grid=(4, 4), warp=(2, 2))
+    tid = k.tid()
+    fb.clear(k, tid)
+    raster.gouraud_triangle(k, (32, 110), (224, 110), (128, 16), COLORS)
+    fb.refresh(k)
+    k.done()
+    return k
 
 
 def assemble(asm_path, hex_path):
@@ -72,8 +76,7 @@ class TestGouraudTri(unittest.TestCase):
             raster.gouraud_triangle(k, (0, 0), (10, 0), (0, 10), [(0.0, 0.0, 0.0)])
 
     def test_gouraud_framebuffer_equals_hand_written_tri(self):
-        mod = load_example()
-        gen_text = mod.build().emit()
+        gen_text = build_tri_gouraud().emit()
         self.assertIn(".DATA", gen_text)
         self.assertIn("VCOL : .half", gen_text)
         with tempfile.TemporaryDirectory() as td:

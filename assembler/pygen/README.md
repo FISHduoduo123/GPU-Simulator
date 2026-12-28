@@ -9,29 +9,31 @@ Python 里以「像汇编的 Python」编写 GPU kernel：每条调用**立即**
 ## 快速上手
 
 ```bash
-# 用 pygen 生成 tri_flat 等价内核（不给输出路径则打印到 stdout）
-python render3d/examples/tri_flat_gen.py work/pygen/tri_flat_gen.asm
+# 用 pygen 生成 tri_flat 等价内核（构建逻辑内联在 render3d/py/tests/test_golden.py）
+python -m unittest render3d.py.tests.test_golden
 
 # 用现有 Python 汇编器编码（Rust 版同理）
 python assembler/compiler/py/assembler.py work/pygen/tri_flat_gen.asm work/pygen/tri_flat_gen.hex
 
-# 单元 + 编译 + golden 对拍（stdlib unittest，无需 pytest）
-python -m unittest discover -s render3d/tests -t render3d
+# 单元 + 编译 + golden 对拍（stdlib unittest，无需 pytest；路径为 render3d/py/tests）
+python -m unittest discover -s render3d/py/tests -t .
 ```
 
-验收（golden，均在 `render3d/sim3d.py` 解释器上逐半字比较帧缓冲 0x8000–0xFFFF）：
+验收（golden，均在 `render3d/py/sim3d.py` 解释器上逐半字比较帧缓冲 0x8000–0xFFFF）：
 
-- v0.1 `tri_flat_gen.py` ↔ 手写 `tri_flat.asm`：8851 个非零像素，0 差异
-- v0.2 `tri_gouraud_gen.py` ↔ 手写 `tri.asm`：8851 个非零像素、2021 种颜色，0 差异
-- v0.3 `tetra_gen.py` ↔ 手写 `tetra.asm`：458 像素、6 色线框，0 差异
-- v0.4 `spin_gen.py` ↔ 手写 `spin.asm`：3916 个非零像素，0 差异
+- v0.1 `flat_triangle` ↔ 手写 `tri_flat.asm`：8851 个非零像素，0 差异
+- v0.2 `gouraud_triangle` ↔ 手写 `tri.asm`：8851 个非零像素、2021 种颜色，0 差异
+- v0.3 `draw.line` + `proj.ortho` ↔ 手写 `tetra.asm`：458 像素、6 色线框，0 差异
+- v0.4 `solid` ↔ 手写 `spin.asm`：3916 个非零像素，0 差异
 
 ## 示例
+
+（示例程序已移除；以下为 API 用法，验证逻辑见 `render3d/py/tests/` 各 golden 测试。）
 
 ```python
 import sys
 sys.path.insert(0, "assembler")
-sys.path.insert(0, "render3d")
+sys.path.insert(0, "render3d/py")
 
 from pygen import Kernel
 from components import fb, raster
@@ -95,7 +97,7 @@ k.write_asm("tri_flat_gen.asm")
 
 ## 测试
 
-`render3d/tests/`（stdlib `unittest`）：
+`render3d/py/tests/`（stdlib `unittest`）：
 
 | 文件 | 覆盖 |
 |---|---|
@@ -104,10 +106,10 @@ k.write_asm("tri_flat_gen.asm")
 | `test_emit.py` | 头部/.CONFIG/指令文本、annotate 注释、MOV 特殊寄存器与访存操作数 |
 | `test_compile.py` | 示例生成的 `.asm` 经 `assembler/compiler/py/assembler.py` 编译成功且无告警 |
 | `test_golden.py` | `sim3d.py` 解释器跑手写与生成两版 `.hex`，帧缓冲逐半字相等（tri_flat） |
-| `test_gouraud.py` | Gouraud 组件 helper、参数校验；生成 `tri_gouraud_gen.asm` 与手写 `tri.asm` 在 `sim3d.py` 上帧缓冲逐半字相等（8851 非零像素、2021 色） |
+| `test_gouraud.py` | Gouraud 组件 helper、参数校验；生成 `tri_gouraud` 内核 与手写 `tri.asm` 在 `sim3d.py` 上帧缓冲逐半字相等（8851 非零像素、2021 色） |
 | `test_lut_frame.py` | LUT 与 `spin.asm` 的 COSTAB/SINTAB 逐位相等、`add_rotation_tables` 重复/非法表长报错；`frame_tick/frame_read/fb.rearm` 发射与编译（含自链 `next_kernel`） |
-| `test_tetra.py` | `draw.line` 输入复制/非法类型/水平垂直线；生成 `tetra_gen.asm` 与手写 `tetra.asm` 在 `sim3d.py` 上帧缓冲逐半字相等（458 像素、6 色） |
-| `test_spin.py` | 生成 `spin_gen.asm` 与手写 `spin.asm` 在 `sim3d.py` 上帧缓冲逐半字相等（3916 个非零像素，0 差异） |
+| `test_tetra.py` | `draw.line` 输入复制/非法类型/水平垂直线；生成 `tetra_gen` 内核 与手写 `tetra.asm` 在 `sim3d.py` 上帧缓冲逐半字相等（458 像素、6 色） |
+| `test_spin.py` | 生成 `spin` 内核 与手写 `spin.asm` 在 `sim3d.py` 上帧缓冲逐半字相等（3916 个非零像素，0 差异） |
 | `test_cull.py` | 背面剔除：culled 帧缓冲与手写 `spin.asm` 逐半字相等（凸体剔除背面不改画面），且指令数少于未剔除版 |
 | `test_clip.py` | 屏幕裁剪：越界（X/Y）三角形帧缓冲为空、屏内三角形正常绘制（flat 与 gouraud） |
 
@@ -115,8 +117,8 @@ k.write_asm("tri_flat_gen.asm")
 
 - v0.1：骨架 + 线性扫描 + `fb`/`raster` flat 三角 + tri_flat 对拍
 - v0.2：`gouraud_triangle`（与手写 tri.asm 帧缓冲 0 差异）+ 旋转 LUT 自动生成（与 spin.asm 逐位一致）+ `frame_tick`/`fb.rearm` 帧循环部件 + 自链 `next_kernel`
-- v0.3：`proj.ortho` 正交投影 + `draw.line` Bresenham 线框 + `tetra_gen.py`（与手写 tetra.asm 帧缓冲 0 差异）；`Kernel.hlt()` 支持线程 HLT
-- v0.4：`solid` 八棱锥双轴旋转 + Gouraud 画家填充，`spin_gen.py` 与手写 `spin.asm` 帧缓冲逐半字相等（3916 非零像素，0 差异）；寄存器分配改为精确逐指令 CFG liveness + 区间扫描，物理池 r0–r15（16 个）
+- v0.3：`proj.ortho` 正交投影 + `draw.line` Bresenham 线框 + tetra 构建（与手写 tetra.asm 帧缓冲 0 差异）；`Kernel.hlt()` 支持线程 HLT
+- v0.4：`solid` 八棱锥双轴旋转 + Gouraud 画家填充，`solid` 构建 与手写 `spin.asm` 帧缓冲逐半字相等（3916 非零像素，0 差异）；寄存器分配改为精确逐指令 CFG liveness + 区间扫描，物理池 r0–r15（16 个）
 - v0.5：**背面剔除**（`solid.painter_loop(cull=True)`，凸体剔除背面画面 0 差异且省填充指令）+ **屏幕裁剪**（`raster.flat_triangle`/`gouraud_triangle` 越界不环绕写坏地址）；修复 builder 嵌套 `if_`（无 else）未闭合的既有 bug
 - v0.6：**peephole 优化 pass**（`optimize.py`：自指 MOV 消除 / 复制传播 / 死代码消除；emit 层省略 `MOV rN rN`）
 - v0.7（本版）：**寄存器溢出**（活跃 > 16 时，按 Poletto-Sarkar 启发式溢出活跃区间最久者到 per-lane SPILL 区：def 后 STR / 每个使用点前 LDR 取回；lane 基址按全局线程 ID × 固定槽位步长计算；辅助 vreg 全部登记为保护集，避免溢出循环发散）+ 溢出物化约束（SPILL 区在 framebuffer 之外、帧缓冲逐半字不变）

@@ -1,4 +1,3 @@
-import importlib.util
 import os
 import subprocess
 import sys
@@ -13,18 +12,26 @@ sys.path.insert(0, ASSEMBLER)
 sys.path.insert(0, PY)
 sys.path.insert(0, RENDER3D)
 
+from components import fb, frame, lut, solid  # noqa: E402
+from pygen import Kernel  # noqa: E402
+
 import sim3d  # noqa: E402
 
 ASSEMBLER_PY = os.path.join(ASSEMBLER, "compiler", "py", "assembler.py")
-EXAMPLE = os.path.join(RENDER3D, "examples", "spin_gen.py")
 HAND_ASM = os.path.join(REPO, "render3d", "asm", "kernels", "spin.asm")
 
 
-def load_example():
-    spec = importlib.util.spec_from_file_location("pygen_example_spin_gen", EXAMPLE)
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
+def build_spin():
+    k = Kernel("spin", grid=(4, 4), warp=(2, 2), next_kernel="spin")
+    solid.emit_tables(k)
+    lut.add_rotation_tables(k)
+    tid = k.tid()
+    fb.clear(k, tid)
+    fr = frame.frame_tick(k, tid)
+    solid.painter_loop(k, fr)
+    fb.refresh(k)
+    k.done()
+    return k
 
 
 def assemble(asm_path, hex_path):
@@ -52,8 +59,7 @@ def run_hex(path, max_instr=10_000_000):
 
 class TestGoldenSpin(unittest.TestCase):
     def test_framebuffer_equals_hand_written_spin(self):
-        mod = load_example()
-        gen_text = mod.build().emit()
+        gen_text = build_spin().emit()
         with tempfile.TemporaryDirectory() as td:
             gen_asm = os.path.join(td, "spin_gen.asm")
             with open(gen_asm, "w", encoding="utf-8", newline="\n") as f:
