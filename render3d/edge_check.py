@@ -19,10 +19,6 @@ FRAME = 0x02F9
 FACES = [(0,1,8),(1,2,8),(2,3,8),(3,4,8),(4,5,8),(5,6,8),(6,7,8),(7,0,8),
          (0,2,1),(0,3,2),(0,4,3),(0,5,4),(0,6,5),(0,7,6)]
 
-def s16(v):
-    v &= 0xFFFF
-    return v - 0x10000 if v & 0x8000 else v
-
 def _run_frame_local(frame0):
     sim, _n, err = run_frame(frame0, HEX, FRAME)
     if err is not None:

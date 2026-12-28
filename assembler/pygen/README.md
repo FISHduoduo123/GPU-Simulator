@@ -113,5 +113,6 @@ k.write_asm("tri_flat_gen.asm")
 - v0.2：`gouraud_triangle`（与手写 tri.asm 帧缓冲 0 差异）+ 旋转 LUT 自动生成（与 spin.asm 逐位一致）+ `frame_tick`/`fb.rearm` 帧循环部件 + 自链 `next_kernel`
 - v0.3：`proj.ortho` 正交投影 + `draw.line` Bresenham 线框 + `tetra_gen.py`（与手写 tetra.asm 帧缓冲 0 差异）；`Kernel.hlt()` 支持线程 HLT
 - v0.4：`solid` 八棱锥双轴旋转 + Gouraud 画家填充，`spin_gen.py` 与手写 `spin.asm` 帧缓冲逐半字相等（3916 非零像素，0 差异）；寄存器分配改为精确逐指令 CFG liveness + 区间扫描，物理池 r0–r15（16 个）
-- v0.5（本版）：**背面剔除**（`solid.painter_loop(cull=True)`，凸体剔除背面画面 0 差异且省填充指令）+ **屏幕裁剪**（`raster.flat_triangle`/`gouraud_triangle` 越界不环绕写坏地址）；修复 builder 嵌套 `if_`（无 else）未闭合的既有 bug
+- v0.5：**背面剔除**（`solid.painter_loop(cull=True)`，凸体剔除背面画面 0 差异且省填充指令）+ **屏幕裁剪**（`raster.flat_triangle`/`gouraud_triangle` 越界不环绕写坏地址）；修复 builder 嵌套 `if_`（无 else）未闭合的既有 bug
+- v0.6：**peephole 优化 pass**（`optimize.py`：自指 MOV 消除 / 复制传播 / 死代码消除；emit 层省略 `MOV rN rN`）
 - v0.7（本版）：**寄存器溢出**（活跃 > 16 时，按 Poletto-Sarkar 启发式溢出活跃区间最久者到 per-lane SPILL 区：def 后 STR / 每个使用点前 LDR 取回；lane 基址按全局线程 ID × 固定槽位步长计算；辅助 vreg 全部登记为保护集，避免溢出循环发散）+ 溢出物化约束（SPILL 区在 framebuffer 之外、帧缓冲逐半字不变）

@@ -11,7 +11,7 @@
   70 INVDYAB / 71 INVDYAC / 72 INVDYBC；73 addrEnd；76..78 cR 暂存；
   80..88 CCOL（排序后 A.R..C.B，fp16）；90 yA；91 yC；92 换边标志；93 底面标志。
 
-``COSTAB`` / ``SINTAB``（64 项 fp16）由 :mod:`pygen.components.lut` 生成。
+``COSTAB`` / ``SINTAB``（64 项 fp16）由 :mod:`render3d.components.lut` 生成。
 """
 
 from pygen.errors import BuildError

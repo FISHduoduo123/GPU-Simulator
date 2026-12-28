@@ -115,3 +115,12 @@
   - emit 层兜底：`MOV` 两操作数分配到同一物理寄存器（`MOV rN rN`）时省略发射（区间不重叠 ⇒ 语义零影响）。
   - 效果：`spin_gen` 1216 → 1145 条指令、MOV 117 → 46 条、自指 MOV 71 → 0；`tri_gouraud` 464 → 427、`tetra` 589 → 557、`tri_flat` 173 → 169。全部 golden 对拍帧缓冲仍逐半字 0 差异。
   - 新增 `tests/test_optimize.py`（自指 MOV、复制传播、死代码、swap 不得误消除、幂等）；受影响的既有单元测试改为显式消费结果以保持指令不被消除。共 56 测试全绿。
+- 2026-12-28：**pygen v0.7——寄存器溢出**（活跃 > 16 时，按 Poletto-Sarkar 启发式溢出活跃区间最久者到 per-lane SPILL 区）。
+  - regalloc.allocate: allow_spill=True 时标记溢出 vreg（不分配物理寄存器），返回 `(regmap, spill_info)`；受保护辅助 vreg（溢出物化引入）绝不再被溢出。新增 slot_offset 参数跨轮全局分配槽位。
+  - spill.py（新）：溢出 vreg → def 后 STR + 每个使用点前 LDR 取回；lane 基址按全局线程 ID × 固定槽位步长计算（SPILL_SLOTS=32，帧缓冲之外）；lane 基址链构建一次后跨轮复用（幂等）；本轮新增辅助 vreg 全部登记进 _protected_vregs，防止后续轮次再溢出导致循环发散。
+  - builder.emit: 溢出循环，slot_offset 跨轮递增避免槽位冲突，64 轮未收敛时抛 BuildError；Kernel 新增 _protected_vregs/_spill_lane_base 状态字段。
+  - 新增 tests/test_spill.py（17 常量链式求和内核峰值 17 触发溢出，TBL[0]==136；生成 asm 含 SPILL .space + STR/LDR；峰值 ≤16 的内核不产生 SPILL）。
+  - 版本 v0.7.0，头部更新为 v0.7；spin_gen.asm 仅更新头部（kernel 体不变，15/16 不溢出）。共 59 测试全绿。
+- 2026-12-28：**pygen 工程化重组**——pygen 从一个自带前端的单包拆分为两层：`assembler/pygen/` 只留核心生成器（builder/emit/ir/regalloc/spill/optimize/errors/__init__），`render3d/` 接管渲染管线前端（components/示例/测试/sim3d/verify/内核），`assembler/compiler/` 收纳底层 .asm→.hex 汇编器（Rust + Python + 示例）。
+  - components/examples/tests/sim3d/edge_check/verify_*/内核引用同步迁移；抽取 render3d/_verify_lib.py 共享 verify 链逻辑（verify_full/verify_cubes/edge_check 行为不变，硬编码 assembler/sim3d.py 绝对路径消除）；_verify_lib 不引入新依赖。
+  - 验证：59 个 render3d/tests 全绿（golden 对拍 0 差异）、spin_gen 重新生成仅头部差异、cargo test 49 项全过、Python 汇编器冒烟通过。
