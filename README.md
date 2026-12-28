@@ -55,7 +55,7 @@ while !gpu.done { out = gpu.step(false); } // 逐周期推进
 // out: cycle / running / done / warps（每 warp 的 pc、WCU 状态、使能、栅栏）/ 调度器光标
 ```
 
-约定：① `run` 的 Win32 窗口只属于 CLI，库本身不开窗；② 不承诺 C ABI / 跨语言 FFI；③ 0.x 期间小版本可微调，破坏性变更会记入 `docs/CHANGELOG.md`；④ 验收口径：`cargo check/build` 通过 + `gpu run` 跑到 `[done]` + render3d `verify_full.py`/`verify_cubes.py` 逐像素差异=0。
+约定：① `run` 的 Win32 窗口只属于 CLI，库本身不开窗；② 不承诺 C ABI / 跨语言 FFI；③ 0.x 期间小版本可微调，破坏性变更会记入 `docs/CHANGELOG.md`；④ 验收口径：`cargo check/build` 通过 + `gpu run` 跑到 `[done]` + render3d `py/verify/verify_full.py`/`verify_cubes.py` 逐像素差异=0。
 
 ## 命令行
 
@@ -112,7 +112,7 @@ RUSTFLAGS="-C target-cpu=native" cargo run --release -- run <程序文件>
 
 ```bash
 # 最常用：release 跑一个镜像（启动列表固定从 0x0001 起，默认即可）
-cargo run --release -- run render3d/tetra.hex
+cargo run --release -- run render3d/asm/kernels/tetra.hex
 
 # 不交互：直接指定 kernel 表基址（默认 0x0001 恒有效）
 cargo run --release -- run tetra.hex --cfg-base 0x0001
@@ -178,6 +178,7 @@ GPU/
 ├── Cargo.toml / README.md
 ├── docs/指令集表.md            # 指令集权威（24bit 编码，逐条确认）
 ├── assembler/                 # 汇编编译器（另一会话）
+├── render3d/                  # 渲染管线：py/（pygen 组件 + sim3d + tests + verify）+ asm/（参考内核）
 ├── docs/                      # 规格（core/warp/memory/gpu/ 子目录）/ 清单 / 待办
 └── src/  lib.rs main.rs regfile.rs alu.rs fpu.rs thread_core.rs bru.rs memory.rs system.rs gpu.rs display.rs
 ```

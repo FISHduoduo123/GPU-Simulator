@@ -7,7 +7,24 @@
 
 ## 1. 这是什么
 
-在自研的 16 线程（4×4 grid × 2×2 warp）SIMT GPU 上跑的**纯软件 3D 渲染管线**：
+在自研的 16 线程（4×4 grid × 2×2 warp）SIMT GPU 上跑的**纯软件 3D 渲染管线**，分两层：
+
+**Python 侧通用管线**（`py/`，pygen 组件驱动）：用 Python 组件（投影 / 光栅化 / 纹理 / Z 缓冲 / 帧循环）
+组装出内核，pygen 生成 `.asm`——生成的内核汇编就是 GPU 的实际管线内核。能力一览：
+
+| 组件 | 能力 |
+|---|---|
+| `proj.ortho` / `proj.persp` | 正交 / 透视投影（`hrecip` 求 1/z） |
+| `raster.flat_triangle` | 平直着色三角形，可选 `depth` 走 Z 缓冲 |
+| `raster.gouraud_triangle` | Gouraud 着色三角形（暂不支持 depth：寄存器压力见 §9） |
+| `raster.textured_triangle` | 纹理映射三角形，可选 `depth` 走 Z 缓冲 |
+| `zbuffer` | 4bit 深度 Z 缓冲（alloc/clear/write，8192 半字装下 256×128 像素） |
+| `draw.line` / `lut` / `frame` / `fb` / `solid` | Bresenham 线框 / 旋转 LUT / 帧循环 / 显存控制 / 八棱锥实体 |
+
+所有光栅化组件内置屏幕裁剪（v0.5）；`solid.painter_loop(cull=True)` 内置背面剔除。
+验证见 `py/tests/`（73 个测试全绿）与 `py/verify/`。
+
+**手写参考内核**（`asm/kernels/`，golden 对拍基准）：
 
 - **八棱锥**（`asm/kernels/spin.asm`，v6+）：双轴旋转 + Gouraud 填充，底面平绿
 - **16 个小立方体**（`asm/kernels/cube.asm`）：4×4 网格、每格 1 个小方块（4 大区域，每区 4 个），
@@ -16,6 +33,22 @@
 
 所有内核都跑在同一个显示管线上：**软件光栅化 → 0x8000..0xFFFF 显存 → REFRESH 信号 → Win32 GDI 窗口**。
 没有硬件 3D 单元，一切（投影、排序、光栅、着色）都是普通整数/fp16 指令堆出来的。
+
+目录结构：
+
+```
+render3d/
+├── py/                    # Python 侧（pygen 组件驱动的通用管线）
+│   ├── components/        # 管线部件：fb raster solid draw proj lut frame zbuffer
+│   ├── sim3d.py           # ISA 模拟器
+│   ├── _workdir.py        # 测试用仓库内工作目录
+│   ├── tests/             # 单元 + golden 测试（73 个）
+│   └── verify/            # 参考模型验证脚本（verify_full / verify_cubes / edge_check）
+├── asm/
+│   ├── kernels/           # 手写参考内核（golden 对拍基准）
+│   └── generated/         # pygen 生成的实际管线内核
+└── README.md
+```
 
 ## 2. 构建与运行
 
@@ -129,11 +162,18 @@ python verify_cubes.py 0 1 2 9 63   # cube：同上
 
 Rust 版汇编器与 Python 版逐字节一致（见 `assembler/README.md`）；`.hex` 不入库（`.gitignore`）。
 
+**单元 + golden 测试**（仓库根目录运行，73 个全绿）：
+
+```bash
+python -m unittest discover -s render3d/py/tests -t .
+```
+
 ## 9. 已知限制
 
-- **无裁剪**：顶点必须落在 256×128 内，越界会把像素写到错误地址（环绕）
-- **无 Z 缓冲**：画家算法只保证"凸体或互不相交"时正确；相交多边形会画错
-- **无背面剔除**：所有面都会画（靠排序保证最终可见性）
+- **Gouraud 不支持 Z 缓冲**：像素循环峰值活跃 12 个寄存器 + Z 测试临时量超过 16 个物理寄存器，
+  pygen spill 对循环携带值不收敛（已知局限）——`gouraud_triangle` 显式拒绝 `depth` 参数
+- **Z 缓冲为 4bit（16 级深度）**：数值越大越近；深度精度有限，深度差超过 16 级的相交多边形仍可能错画
+- **手写参考内核未升级**：`asm/kernels/*.asm` 仍是画家算法版本（裁剪/剔除/Z 缓冲只在 pygen 组件侧实现）
 - **fp16 精度**：行内插值用 HFMA 链，极端长边会有 1–2 ulp 偏差；`f2i` 取 RNE
 - **性能**：模拟器每帧约 0.85–1.2M 条指令，跑慢；真机上才是实时的
 - 只写了所需指令子集的汇编器（见 `assembler/README.md`）
@@ -143,3 +183,4 @@ Rust 版汇编器与 Python 版逐字节一致（见 `assembler/README.md`）；
 - 硬件显示规格（REFRESH/CLEAR 语义、Win32 blit）：`../docs/display_spec.md`
 - GPU 微架构 / 指令集：`../docs/ARCHITECTURE.md`、`../docs/指令集表.md`
 - 汇编器用法：`../assembler/README.md`
+- pygen 生成器与管线组件 API：`../assembler/pygen/README.md`

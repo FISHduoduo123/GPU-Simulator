@@ -2,6 +2,8 @@
 
 **v1.0.0（第一代）** — 独立 Rust 子项目（纯 std，无第三方依赖）。把 GPU 汇编源文件（`.asm`）编译为 24bit 指令流 + 整段半字内存镜像，输出简易文本十六进制文件（`.hex`），并在编译成功时向 stdout 打印四段 ASCII 报告。
 
+本目录分两层：`compiler/`（Rust + Python 双实现汇编编译器）与 `pygen/`（渲染管线用的 Python 汇编**生成器**核心——把 IR 渲染成 `.asm` 文本，再交由本目录的编译器编码为 `.hex`）；基于二者构建的渲染管线在 `../render3d/`。
+
 | 项 | 说明 |
 |---|---|
 | 交付形态 | 命令行 `assembler <输入.asm> <输出.hex>`；另有功能等价的 Python 版（§1.2） |
@@ -246,8 +248,11 @@ assembler/
 │   ├── src/main.rs     # Rust 全部源码（单文件 + 内联测试）
 │   ├── py/assembler.py # Python 版（纯标准库，与 Rust 版对拍一致）
 │   └── examples/       # bresenham.asm（画线）/ display_test.asm（RGB 四色条）/ gpu_core.inc（.define 宏头）/ compile.bat（拖拽编译脚本，§1.1）
-└── pygen/              # 汇编生成器（pygen，渲染管线的 Python 汇编生成器；核心生成器 builder/emit/ir/regalloc/optimize/spill/errors/__init__）
+└── pygen/              # 核心生成器（builder/emit/ir/regalloc/optimize/spill/errors/__init__；渲染前端组件已移至 ../render3d/py/components/）
 ```
+
+> 渲染管线（投影/光栅化/纹理/Z 缓冲等 Python 组件、sim3d 模拟器、测试、verify 脚本）在仓库根的
+> `../render3d/`（见其 README）。本目录只含**汇编编译器**（Rust + Python）与 **pygen 核心生成器**。
 
 ## 8. 版本历史
 

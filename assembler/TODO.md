@@ -28,8 +28,8 @@
 - 原裁决（方案 (a) 布局不动 + 文档改「以输出表为准」）作废。
 - GPU 默认 `--cfg-base 1`（0c5749f，GPU 会话改）：重排后默认值与新布局一致，保留。
 - 连带影响（多为 GPU/render3d 会话文件，本会话不擅自动手）：
-  - 所有 `.hex`（examples/*.hex、render3d/*.hex、display_test/bresenham 等）都是旧布局产物，必须重汇编后才与新布局一致；render3d 的 `.hex` 由该会话重新生成并复核模拟器启动方式。
-  - `render3d/README.md` 的 `--cfg-base 0x000C`、`render3d/DISPLAY_PORT.md` 末句「启动一律 --cfg-base 1」等表述：重排后「恒为 1」成立，但具体数值/措辞请该会话统一复核。
+  - 所有 `.hex`（compiler/examples/*.hex、render3d/asm/kernels/*.hex 等）都是旧布局产物，必须重汇编后才与新布局一致；render3d 的 `.hex`（`render3d/asm/kernels/`）由该会话重新生成并复核模拟器启动方式。
+  - `render3d/README.md` 中过时的 `--cfg-base 0x000C` 等表述：重排后「恒为 1」成立，具体数值/措辞由该会话统一复核（DISPLAY_PORT.md 已并入 render3d/README.md，不再单列）。
   - 根 README / `packaging/README.md` / `docs/CHANGELOG.md` 中「与汇编器镜像布局（0 占位）一致」类措辞需随新布局复核。
 
 ## A. ⏳ 待用户验证 / 重新生成
@@ -37,7 +37,7 @@
 - ⏳ **`cargo test` 待用户亲自跑**（项目规矩：用户亲自跑测试）。集成测试已按新布局更新：
   `kernel_local_data_before_instr`（g@7）/ `addr_calc_halfword`（mat_A=7、mat_C=11，指令区地址不变）/ `launch_list_per_kernel`（启动列表 @1/@7，数据 @13，指令 @17/@21，共 25 半字）/ `unconfigured_kernel_still_gets_list`（启动列表 @1）
 - ⏳ `examples/*.hex` 若存在本地产物，需重新汇编（启动列表前移，旧 .hex 的启动列表位置与镜像头不符）
-- ⏳ `render3d/*.hex`（spin/tetra）同为旧布局产物；重排后二者启动列表均在 `0x0001`，`--cfg-base 1` 恒成立（属 render3d，此处备忘）
+- ⏳ `render3d/asm/kernels/*.hex`（spin/tetra 等）同为旧布局产物；重排后二者启动列表均在 `0x0001`，`--cfg-base 1` 恒成立（属 render3d，此处备忘）
 
 ## B. 功能 / 正确性（建议实现）
 
