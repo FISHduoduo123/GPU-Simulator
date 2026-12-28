@@ -132,3 +132,8 @@
   - `raster.textured_triangle(k, v0, v1, v2, uvs, texture, tex_w, tex_h, prefix="")`：在 Gouraud 光栅化骨架上，把「插值颜色」换成「插值 (u,v) → 采样 RGB565 纹理」；u/v 沿边/行内双线性插值，钳到 [0,tex_w-1]/[0,tex_h-1]，`vi*tex_w+ui` 采样。
   - 新增 `render3d/py/tests/test_textured_triangle.py`（1×1 单色全填充 + 2×2 棋盘格四色全采样）；新增示例 `render3d/examples/tex_tri_gen.py`（2×2 棋盘格三角形，9338 像素、4 色）。
   - 46 个非 tempfile 测试全绿；端到端生成→汇编→sim3d 跑通。
+- 2026-12-28：**render3d Z 缓冲部件（4bit 深度）**——解决相交多边形画家算法画错。
+  - 新增 `zbuffer` 组件：`alloc`（8192 半字 .space，256×128 像素 × 4bit 打包）、`clear`（全 0 = 最远）、`write`（单像素深度测试：新深度 > 已存深度才写颜色并更新 Z；同半字 4 槽位互不破坏）。
+  - `raster.flat_triangle` 新增可选 `depth` 参数：给出时逐像素走 Z 缓冲（`depth=None` 保持直写行为，golden 不受影响）。
+  - 新增 `test_zbuffer.py`（5 测试：写语义/打包、范围校验、远先近后/近先远后/同深度）；新增示例 `zbuf_gen.py`（近红先画、远绿后画 → 绿被拒绝，9338 像素全红）。
+  - 51 个非 tempfile 测试全绿。已知无害告警：zbuf 示例触发 spill 重载落在 r15（汇编器提示栈基址覆盖），内核无 PUSH/POP 不受影响；不能保留 r15（spin 黄金内核需全部 16 个物理寄存器）。

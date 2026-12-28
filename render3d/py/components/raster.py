@@ -13,6 +13,8 @@
 from pygen.errors import BuildError
 from pygen.ir import U16, VReg
 
+from . import zbuffer as _zbuffer
+
 
 def _coord(k, value):
     """坐标/颜色输入 → 该 Kernel 的 U16 VReg（字面量物化为常量；VReg 先复制）。"""
@@ -43,11 +45,14 @@ def _clip_span_x(k, xl, xr):
         k.set(xr, k.const(SCREEN_X_MAX))
 
 
-def flat_triangle(k, v0, v1, v2, color):
+def flat_triangle(k, v0, v1, v2, color, depth=None, zbuf="ZBUF"):
     """在 kernel ``k`` 中发射一个平直着色三角形的光栅化代码。
 
     v0/v1/v2 : (x, y) 顶点坐标，int 字面量或 U16 VReg
     color    : RGB565 半字（int 或 U16 VReg）
+    depth    : 可选。int（0..15）或 U16 vreg 常量；给出时逐像素走 Z 缓冲 4bit 深度测试
+               （``zbuffer.write``，新深度 > 已存深度才写），Z 表须先 ``zbuffer.alloc/clear``
+    zbuf     : Z 缓冲数据表名（仅 depth 给出时使用，默认 "ZBUF"）
 
     几何/颜色在组件入口被复制到内部可变 vreg，调用方的 vreg 不会被修改。
     结束时发射 SYNC（对齐手写 tri_flat 在 ROW_DONE 后的栅栏）。
@@ -109,7 +114,10 @@ def flat_triangle(k, v0, v1, v2, color):
                         addr_l = ((xl << 7) | base) | row
                         addr_r = ((xr << 7) | base) | row
                         with k.while_(addr_r >= addr_l):
-                            k.str(col, addr_l, k.const(0))
+                            if depth is None:
+                                k.str(col, addr_l, k.const(0))
+                            else:
+                                _zbuffer.write(k, addr_l, depth, col, name=zbuf)
                             addr_l += k.const(128)
         left_ab += step_ab
         right_ac += step_ac

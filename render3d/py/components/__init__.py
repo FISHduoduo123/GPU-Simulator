@@ -7,6 +7,7 @@
 - proj   : 正交投影（ortho）
 - draw   : Bresenham 直线（line）
 - solid  : 八棱锥双轴旋转 + Gouraud 画家填充
+- zbuffer: Z 缓冲（4bit 深度 alloc/clear/write）
 """
 import os as _os
 import sys as _sys
@@ -16,6 +17,6 @@ _ASSEMBLER = _os.path.abspath(_os.path.join(_os.path.dirname(__file__), "..", ".
 if _ASSEMBLER not in _sys.path:
     _sys.path.insert(0, _ASSEMBLER)
 
-from . import draw, fb, frame, lut, proj, raster, solid
+from . import draw, fb, frame, lut, proj, raster, solid, zbuffer
 
-__all__ = ["fb", "raster", "lut", "frame", "proj", "draw", "solid"]
+__all__ = ["fb", "raster", "lut", "frame", "proj", "draw", "solid", "zbuffer"]

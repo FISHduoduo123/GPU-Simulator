@@ -72,6 +72,7 @@ k.write_asm("tri_flat_gen.asm")
 - `fb.clear(k, tid)`：16 线程协作清屏（每线程 2048 半字、步长 16 半字；`addr = 0x8000 + (tid>>8) + ((tid&255)<<1) + (block_x<<2) + (block_y<<3)`），结束 `SYNC`
 - `fb.refresh(k)`：`STR 1 → 0x0000`（REFRESH）
 - `raster.flat_triangle(k, v0, v1, v2, color)`：平直着色三角形（顶点 y 排序 → fp16 边斜率 → 行/span 循环写 RGB565），结束 `SYNC`；输入可为 int 字面量或 U16 VReg。**v0.5 起内置屏幕裁剪**：行钳到 `[0,127]`、span 与 `[0,255]` 相交才填充并钳 x，越界部分不写像素（不再环绕写坏地址）
+- `raster.flat_triangle(k, v0, v1, v2, color, depth=None, zbuf="ZBUF")`：可选 `depth`（int 0..15 或 U16 vreg 常量）开启 Z 缓冲 4bit 深度测试——逐像素经 `zbuffer.write` 判「新深度 > 已存深度」才写颜色并更新 Z（Z 表须先 `zbuffer.alloc/clear`）
 - `raster.gouraud_triangle(k, v0, v1, v2, colors, prefix="")`（v0.2）：Gouraud 着色三角形（对齐手写 `render3d/kernels/tri.asm`）。`colors` 为三顶点 `(r,g,b)` fp16 数值；自动声明 `.DATA` 表 `VCOL/SCX/SYA/SYB/SYC/SIDX/SDY/SCL/SCE`；结束时 `SYNC`（REFRESH 由调用方发射）。**v0.5 起内置屏幕裁剪**（span 钳 x + 行有效守卫，越界行不写像素）
 - `raster.textured_triangle(k, v0, v1, v2, uvs, texture, tex_w, tex_h, prefix="")`：纹理映射三角形——Gouraud 光栅化骨架上，把「插值颜色」换成「插值 (u,v) → 采样 RGB565 纹理」；u/v 钳到纹理范围；结束时 `SYNC`
 - `fb.rearm(k)`（v0.2）：写 `0x0000 = 0`，重臂 REFRESH（每帧开头）
@@ -82,6 +83,7 @@ k.write_asm("tri_flat_gen.asm")
 - `proj.persp(k, x, y, z, d, ox=128, oy=64)`：透视投影 `sx = ox + f2i(x·d/z)`、`sy = oy − f2i(y·d/z)`，返回 (sx, sy)；x/y/z 为 F16 vreg 或 float（z 为相机空间深度，需 > 0），d 为焦距。用 hrecip 求 1/z、hfma 做 x·d，再 f2i（RNE）取整
 - `draw.line(k, x0, y0, x1, y1, color)`（v0.3）：Bresenham 画线（含两端点，SEL 数据选择、无控制发散），逐像素写 `0x8000|(x<<7)|y`；对齐手写 `_edge_draw_` 宏
 - `solid`（v0.4）：八棱锥双轴旋转 + Gouraud 画家填充（对齐手写 `render3d/kernels/spin.asm`）。`solid.emit_tables(k)` 声明 VT/FACETAB/VSCR/SCR/FRAME；`solid.project_all(k, frame)` 双轴旋转投影到 VSCR；`solid.painter_sort(k)` 按每面 z 之和排序远→近；`solid.painter_loop(k, frame, cull=False)` 画家逐面填充（含 ROW/PX 双层循环、SCR 暂存 cR、SCR[60] 面计数）。**v0.5 起 `cull=True` 开启背面剔除**：逐面用屏幕有符号面积判朝向，背面跳过填充与其 SYNC；凸体上剔除背面不改变可见画面但显著减少填充指令
+- `zbuffer`：Z 缓冲（4bit 深度，16 级）。`zbuffer.alloc(k, name="ZBUF")` 声明 8192 半字 `.space`（256×128 像素，每半字打包 4 像素 × 4bit）；`zbuffer.clear(k)` 全区清 0（最远/未写）；`zbuffer.write(k, addr, depth, color)` 单像素深度测试写（addr 为帧缓冲地址，深度越大越近）。深度约定：0 = 最远/未写，15 = 最近
 
 ## 约束
 
