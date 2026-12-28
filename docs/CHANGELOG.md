@@ -146,3 +146,7 @@
   - 5 个依赖示例的测试（test_compile/test_golden/test_gouraud/test_spin/test_tetra）构建函数内联进测试文件，golden 对拍覆盖不变。
   - assembler/pygen/README.md 快速上手与版本对照表同步（命令改为直接跑测试；示例段改为 API 用法说明）。
   - 73 个测试错误数不变（7 个既有 tempfile 沙箱问题），54 个非 tempfile 全绿。
+- 2026-12-29：**测试全部转绿**——修复 7 个因沙箱禁止写系统临时目录（tempfile.TemporaryDirectory → PermissionError）而失败的测试。
+  - 新增 `render3d/py/_workdir.py`（仓库内 `work/unit/<tag>` 上下文管理器，替代 `tempfile.TemporaryDirectory`）。
+  - test_compile/test_golden/test_gouraud/test_lut_frame/test_spill/test_spin/test_tetra 改用 `workdir`。
+  - 73 个测试全部通过（0 错误 0 失败）。

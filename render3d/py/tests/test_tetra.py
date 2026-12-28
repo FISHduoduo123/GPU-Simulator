@@ -1,7 +1,6 @@
 import os
 import subprocess
 import sys
-import tempfile
 import unittest
 
 PY = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
@@ -16,6 +15,8 @@ from components import draw, proj  # noqa: E402
 from pygen import BuildError, Kernel, U16  # noqa: E402
 
 import sim3d  # noqa: E402
+
+from _workdir import workdir  # noqa: E402
 
 ASSEMBLER_PY = os.path.join(ASSEMBLER, "compiler", "py", "assembler.py")
 HAND_ASM = os.path.join(REPO, "render3d", "asm", "kernels", "tetra.asm")
@@ -120,7 +121,7 @@ class TestTetraGolden(unittest.TestCase):
         gen_text = build_tetra().emit()
         self.assertIn(".kernel tetra_gen :", gen_text)
         self.assertIn("VT : .half", gen_text)
-        with tempfile.TemporaryDirectory() as td:
+        with workdir("test_tetra") as td:
             gen_asm = os.path.join(td, "tetra_gen.asm")
             with open(gen_asm, "w", encoding="utf-8", newline="\n") as f:
                 f.write(gen_text)

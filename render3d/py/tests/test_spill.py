@@ -8,7 +8,6 @@
 import os
 import subprocess
 import sys
-import tempfile
 import unittest
 
 PY = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
@@ -21,6 +20,8 @@ sys.path.insert(0, RENDER3D)
 
 import sim3d  # noqa: E402
 from pygen import Kernel  # noqa: E402
+
+from _workdir import workdir  # noqa: E402
 
 ASSEMBLER_PY = os.path.join(ASSEMBLER, "compiler", "py", "assembler.py")
 
@@ -71,7 +72,7 @@ class TestSpill(unittest.TestCase):
 
     def test_spill_sum_value_correct(self):
         text = build_sum_kernel().emit()
-        with tempfile.TemporaryDirectory() as td:
+        with workdir("test_spill") as td:
             asm = os.path.join(td, "spill_sum.asm")
             hexf = os.path.join(td, "spill_sum.hex")
             with open(asm, "w", encoding="utf-8", newline="\n") as f:

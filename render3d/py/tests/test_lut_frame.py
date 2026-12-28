@@ -3,7 +3,6 @@ import re
 import struct
 import subprocess
 import sys
-import tempfile
 import unittest
 
 PY = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
@@ -16,6 +15,8 @@ sys.path.insert(0, RENDER3D)
 
 from pygen import BuildError, Kernel, U16  # noqa: E402
 from components import fb, frame, lut  # noqa: E402
+
+from _workdir import workdir  # noqa: E402
 
 ASSEMBLER_PY = os.path.join(ASSEMBLER, "compiler", "py", "assembler.py")
 SPIN_ASM = os.path.join(REPO, "render3d", "asm", "kernels", "spin.asm")
@@ -54,7 +55,7 @@ class TestLut(unittest.TestCase):
 
 class TestFrameAndFb(unittest.TestCase):
     def _compile(self, asm_text, stem):
-        with tempfile.TemporaryDirectory() as td:
+        with workdir("test_lut_frame") as td:
             asm_path = os.path.join(td, stem + ".asm")
             hex_path = os.path.join(td, stem + ".hex")
             with open(asm_path, "w", encoding="utf-8", newline="\n") as f:

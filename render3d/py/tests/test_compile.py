@@ -1,7 +1,6 @@
 import os
 import subprocess
 import sys
-import tempfile
 import unittest
 
 PY = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
@@ -14,6 +13,8 @@ sys.path.insert(0, RENDER3D)
 
 from components import fb, raster  # noqa: E402
 from pygen import Kernel  # noqa: E402
+
+from _workdir import workdir  # noqa: E402
 
 ASSEMBLER_PY = os.path.join(ASSEMBLER, "compiler", "py", "assembler.py")
 
@@ -45,7 +46,7 @@ class TestCompile(unittest.TestCase):
         k = build_tri_flat()
         text = k.emit()
         self.assertIn(".kernel tri_flat_gen :", text)
-        with tempfile.TemporaryDirectory() as td:
+        with workdir("test_compile") as td:
             proc, asm_path, hex_path = compile_asm(text, td, "tri_flat_gen")
             self.assertEqual(proc.returncode, 0, msg=proc.stderr)
             # 成功时 stderr 只有一行“汇编完成”摘要；告警/错误会追加在 stderr 里

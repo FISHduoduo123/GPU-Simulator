@@ -1,7 +1,6 @@
 import os
 import subprocess
 import sys
-import tempfile
 import unittest
 
 PY = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
@@ -16,6 +15,8 @@ from components import fb, raster  # noqa: E402
 from pygen import Kernel  # noqa: E402
 
 import sim3d  # noqa: E402
+
+from _workdir import workdir  # noqa: E402
 
 ASSEMBLER_PY = os.path.join(ASSEMBLER, "compiler", "py", "assembler.py")
 HAND_ASM = os.path.join(REPO, "render3d", "asm", "kernels", "tri_flat.asm")
@@ -57,7 +58,7 @@ def run_hex(path, max_instr=3_000_000):
 class TestGoldenTriFlat(unittest.TestCase):
     def test_framebuffer_equals_hand_written_tri_flat(self):
         gen_text = build_tri_flat().emit()
-        with tempfile.TemporaryDirectory() as td:
+        with workdir("test_golden") as td:
             gen_asm = os.path.join(td, "tri_flat_gen.asm")
             with open(gen_asm, "w", encoding="utf-8", newline="\n") as f:
                 f.write(gen_text)

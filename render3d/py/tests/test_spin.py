@@ -1,7 +1,6 @@
 import os
 import subprocess
 import sys
-import tempfile
 import unittest
 
 PY = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
@@ -16,6 +15,8 @@ from components import fb, frame, lut, solid  # noqa: E402
 from pygen import Kernel  # noqa: E402
 
 import sim3d  # noqa: E402
+
+from _workdir import workdir  # noqa: E402
 
 ASSEMBLER_PY = os.path.join(ASSEMBLER, "compiler", "py", "assembler.py")
 HAND_ASM = os.path.join(REPO, "render3d", "asm", "kernels", "spin.asm")
@@ -60,7 +61,7 @@ def run_hex(path, max_instr=10_000_000):
 class TestGoldenSpin(unittest.TestCase):
     def test_framebuffer_equals_hand_written_spin(self):
         gen_text = build_spin().emit()
-        with tempfile.TemporaryDirectory() as td:
+        with workdir("test_spin") as td:
             gen_asm = os.path.join(td, "spin_gen.asm")
             with open(gen_asm, "w", encoding="utf-8", newline="\n") as f:
                 f.write(gen_text)
