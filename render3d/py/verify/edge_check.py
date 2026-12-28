@@ -12,7 +12,7 @@ import numpy as np
 
 from _verify_lib import f16, f2i, fma, hrec, s16, run_frame
 
-HEX = os.path.join(os.path.dirname(os.path.abspath(__file__)), "spin.hex")
+HEX = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "asm", "kernels", "spin.hex")
 
 VSCR = 0x00D5
 FRAME = 0x02F9

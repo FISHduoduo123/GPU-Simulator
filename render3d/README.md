@@ -1,7 +1,7 @@
 # render3d —— GPU 图形渲染管线（Spin / Cube）
 
 > 本文描述本目录内**现役**渲染管线的架构与实现要点（截至 2026-12）。
-> 看懂本文即可读懂 `kernels/*.asm`。更早期的设计文档已删除，历史版本可在 git 历史中查看。
+> 看懂本文即可读懂 `asm/kernels/*.asm`。更早期的设计文档已删除，历史版本可在 git 历史中查看。
 > 硬件侧（显存映射、REFRESH/CLEAR 语义、Win32 显示线程）见 `../docs/display_spec.md`；
 > GPU 指令集/微架构见 `../docs/ARCHITECTURE.md` 与 `../docs/指令集表.md`。
 
@@ -9,8 +9,8 @@
 
 在自研的 16 线程（4×4 grid × 2×2 warp）SIMT GPU 上跑的**纯软件 3D 渲染管线**：
 
-- **八棱锥**（`kernels/spin.asm`，v6+）：双轴旋转 + Gouraud 填充，底面平绿
-- **16 个小立方体**（`kernels/cube.asm`）：4×4 网格、每格 1 个小方块（4 大区域，每区 4 个），
+- **八棱锥**（`asm/kernels/spin.asm`，v6+）：双轴旋转 + Gouraud 填充，底面平绿
+- **16 个小立方体**（`asm/kernels/cube.asm`）：4×4 网格、每格 1 个小方块（4 大区域，每区 4 个），
   各自单色、随帧旋转——同一管线的第二实例
 - **较早的教学/验证内核**：`tetra.asm`（最小四面体）、`tri.asm`（单三角形 Gouraud）、`tri_flat.asm`（平直着色最小样例）
 
@@ -24,24 +24,24 @@
 ```bash
 # 1) 汇编（在 assembler/ 目录下）
 cd assembler
-cargo run --release -- ../render3d/kernels/spin.asm     ../render3d/spin.hex      # 八棱锥
-cargo run --release -- ../render3d/kernels/cube.asm      ../render3d/cube.hex      # 16 立方体
-cargo run --release -- ../render3d/kernels/tetra.asm     ../render3d/tetra.hex     # 四面体（早期教学内核，tid0 分歧写法，未修）
-cargo run --release -- ../render3d/kernels/tri.asm       ../render3d/tri.hex       # 单三角形 Gouraud
-cargo run --release -- ../render3d/kernels/tri_flat.asm  ../render3d/tri_flat.hex  # 平直着色最小样例
+cargo run --release -- ../render3d/asm/kernels/spin.asm     ../render3d/asm/kernels/spin.hex      # 八棱锥
+cargo run --release -- ../render3d/asm/kernels/cube.asm      ../render3d/asm/kernels/cube.hex      # 16 立方体
+cargo run --release -- ../render3d/asm/kernels/tetra.asm     ../render3d/asm/kernels/tetra.hex     # 四面体（早期教学内核，tid0 分歧写法，未修）
+cargo run --release -- ../render3d/asm/kernels/tri.asm       ../render3d/asm/kernels/tri.hex       # 单三角形 Gouraud
+cargo run --release -- ../render3d/asm/kernels/tri_flat.asm  ../render3d/asm/kernels/tri_flat.hex  # 平直着色最小样例
 
 # 2) 运行（回到仓库根目录；Win32 窗口模式，关窗即退出）
-cargo run --release -- run render3d/spin.hex
-cargo run --release -- run render3d/cube.hex
-cargo run --release -- run render3d/tetra.hex
-cargo run --release -- run render3d/tri.hex
-cargo run --release -- run render3d/tri_flat.hex
+cargo run --release -- run render3d/asm/kernels/spin.hex
+cargo run --release -- run render3d/asm/kernels/cube.hex
+cargo run --release -- run render3d/asm/kernels/tetra.hex
+cargo run --release -- run render3d/asm/kernels/tri.hex
+cargo run --release -- run render3d/asm/kernels/tri_flat.hex
 ```
 
 - `--cfg-base` 缺省 `0x0001` 即可，无需显式传入
-- `[最大周期]` 缺省不限（直到 done / 关窗退出）；想限帧数可传位置参数（如 `cargo run --release -- run render3d/spin.hex 400000`）或 `--max-cycles N`
+- `[最大周期]` 缺省不限（直到 done / 关窗退出）；想限帧数可传位置参数（如 `cargo run --release -- run render3d/asm/kernels/spin.hex 400000`）或 `--max-cycles N`
 - `.hex` 不入库（`.gitignore`），改了 `.asm` 必须重新汇编
-- `--trace` 可逐周期打印整机三表；`cargo run --release -- step render3d/spin.hex` 可单步调试
+- `--trace` 可逐周期打印整机三表；`cargo run --release -- step render3d/asm/kernels/spin.hex` 可单步调试
 
 ## 3. 机器与帧模型
 
@@ -116,8 +116,8 @@ spin 的旋转角速度相对 v6 翻倍（θ: `frame>>1`，φ: `frame>>2`）。
 模拟器是 ISA 级逐位符号执行器（fp16 走 numpy 语义），不跑真机也能逐像素对比：
 
 ```bash
-python assembler/compiler/py/assembler.py render3d/kernels/cube.asm render3d/cube.hex
-cd render3d
+python assembler/compiler/py/assembler.py render3d/asm/kernels/cube.asm render3d/asm/kernels/cube.hex
+cd render3d/py/verify
 python verify_full.py 0 1 2 ...     # spin：sim vs Python 参考模型，逐像素对比，差异=0
 python verify_cubes.py 0 1 2 9 63   # cube：同上
 # 注：verify_cubes.py 内 FRAME 的绝对地址写死（当前 0x031D）；改动 cube.asm 代码使 FRAME 偏移后需用汇编器输出的

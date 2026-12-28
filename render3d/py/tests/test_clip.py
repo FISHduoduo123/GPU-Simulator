@@ -8,10 +8,12 @@ import subprocess
 import sys
 import unittest
 
-RENDER3D = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+PY = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+RENDER3D = os.path.abspath(os.path.join(PY, ".."))
 REPO = os.path.abspath(os.path.join(RENDER3D, ".."))
 ASSEMBLER = os.path.join(REPO, "assembler")
 sys.path.insert(0, ASSEMBLER)
+sys.path.insert(0, PY)
 sys.path.insert(0, RENDER3D)
 
 import sim3d  # noqa: E402

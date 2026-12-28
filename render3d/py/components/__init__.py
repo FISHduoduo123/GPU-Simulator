@@ -12,7 +12,7 @@ import os as _os
 import sys as _sys
 
 # pygen 是仓库内的独立生成器包（位于 assembler/pygen/），把它所在目录加入 path
-_ASSEMBLER = _os.path.abspath(_os.path.join(_os.path.dirname(__file__), "..", "..", "assembler"))
+_ASSEMBLER = _os.path.abspath(_os.path.join(_os.path.dirname(__file__), "..", "..", "..", "assembler"))
 if _ASSEMBLER not in _sys.path:
     _sys.path.insert(0, _ASSEMBLER)
 

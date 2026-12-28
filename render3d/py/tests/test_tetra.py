@@ -5,10 +5,12 @@ import sys
 import tempfile
 import unittest
 
-RENDER3D = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+PY = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+RENDER3D = os.path.abspath(os.path.join(PY, ".."))
 REPO = os.path.abspath(os.path.join(RENDER3D, ".."))
 ASSEMBLER = os.path.join(REPO, "assembler")
 sys.path.insert(0, ASSEMBLER)
+sys.path.insert(0, PY)
 sys.path.insert(0, RENDER3D)
 
 from components import draw  # noqa: E402
@@ -18,7 +20,7 @@ import sim3d  # noqa: E402
 
 ASSEMBLER_PY = os.path.join(ASSEMBLER, "compiler", "py", "assembler.py")
 EXAMPLE = os.path.join(RENDER3D, "examples", "tetra_gen.py")
-HAND_ASM = os.path.join(REPO, "render3d", "kernels", "tetra.asm")
+HAND_ASM = os.path.join(REPO, "render3d", "asm", "kernels", "tetra.asm")
 
 
 def load_example():

@@ -33,7 +33,7 @@ def s16(v):
 
 def load_sim3d():
     """加载本目录下的 sim3d.py，返回模块对象。"""
-    sim3d_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "sim3d.py")
+    sim3d_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "sim3d.py")
     spec = importlib.util.spec_from_file_location("sim3d", sim3d_path)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)

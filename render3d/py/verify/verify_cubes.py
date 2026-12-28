@@ -10,7 +10,7 @@ import numpy as np
 
 from _verify_lib import f16, f2i, fma, hrec, s16, run_frame, collect_sim_fb, diff_fbs
 
-HEX = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cube.hex")
+HEX = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "asm", "kernels", "cube.hex")
 
 FRAME = 0x031D  # label address of FRAME in current cube.asm (update after kernel edits; see assembler label table)
 

@@ -10,6 +10,7 @@
   FPU f5: 0 HADD 1 HSUB 2 HMUL 3 HRECIP 4 HFMA 5 HMAX 6 HMIN 7 I2F 8 F2I
   BRAF cond: 0 EQ 1 NE 2 LT 3 GT 5 GE
 """
+import os
 import sys
 import numpy as np
 
@@ -202,7 +203,7 @@ def step():
 
 def main():
     global PC, ZF, NF
-    hexpath = sys.argv[1] if len(sys.argv) > 1 else r"D:\Codes\GPU\render3d\tri.hex"
+    hexpath = sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "asm", "kernels", "tri.hex")
     load_hex(hexpath)
     PC = M[1]   # 启动列表: code_start
     n = 0
