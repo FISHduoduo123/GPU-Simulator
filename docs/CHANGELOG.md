@@ -124,3 +124,7 @@
 - 2026-12-28：**pygen 工程化重组**——pygen 从一个自带前端的单包拆分为两层：`assembler/pygen/` 只留核心生成器（builder/emit/ir/regalloc/spill/optimize/errors/__init__），`render3d/` 接管渲染管线前端（components/示例/测试/sim3d/verify/内核），`assembler/compiler/` 收纳底层 .asm→.hex 汇编器（Rust + Python + 示例）。
   - components/examples/tests/sim3d/edge_check/verify_*/内核引用同步迁移；抽取 render3d/_verify_lib.py 共享 verify 链逻辑（verify_full/verify_cubes/edge_check 行为不变，硬编码 assembler/sim3d.py 绝对路径消除）；_verify_lib 不引入新依赖。
   - 验证：59 个 render3d/tests 全绿（golden 对拍 0 差异）、spin_gen 重新生成仅头部差异、cargo test 49 项全过、Python 汇编器冒烟通过。
+- 2026-12-28：**render3d 透视投影部件 `proj.persp`**——通用渲染管线的几何能力增强。
+  - `proj.persp(k, x, y, z, d, ox=128, oy=64)`：透视投影 `sx = ox + f2i(x·d/z)`、`sy = oy − f2i(y·d/z)`；用 `hrecip` 求 1/z、`hfma` 做 x·d、`f2i`（RNE）取整，与手写投影公式逐项对应。
+  - 新增 `render3d/py/tests/test_proj_persp.py`（类型校验 + HRECIP/HFMA/HCVT 指令生成 + 数值正确性：z=1→sx=192、z=2→sx=160 收缩一半）；44 个非 tempfile 测试全绿。
+  - pygen README 同步 `proj.persp` 条目。

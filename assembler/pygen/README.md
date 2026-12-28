@@ -78,6 +78,7 @@ k.write_asm("tri_flat_gen.asm")
 - `lut.sin_cos_tables(n=64)` / `lut.add_rotation_tables(k, n=64)`（v0.2）：fp16 `COSTAB`/`SINTAB` 自动生成，默认 64 项与 `spin.asm` 的表示逐位一致
 - `frame.frame_tick(k, tid, name="FRAME")` / `frame.frame_read(k, name)` / `frame.global_tid(k, tid)`（v0.2）：帧计数器（仅全局 tid==0 的线程 +1，`SEL` 实现）；自链下一帧由 `Kernel(name, ..., next_kernel=name)` 生成 `next_kernel`
 - `proj.ortho(k, x, y, ox=128, oy=64)`（v0.3）：正交投影 `sx = ox + f2i(x)`、`sy = oy − f2i(y)`，返回 (sx, sy)；x/y 为 F16 vreg 或 float
+- `proj.persp(k, x, y, z, d, ox=128, oy=64)`：透视投影 `sx = ox + f2i(x·d/z)`、`sy = oy − f2i(y·d/z)`，返回 (sx, sy)；x/y/z 为 F16 vreg 或 float（z 为相机空间深度，需 > 0），d 为焦距。用 hrecip 求 1/z、hfma 做 x·d，再 f2i（RNE）取整
 - `draw.line(k, x0, y0, x1, y1, color)`（v0.3）：Bresenham 画线（含两端点，SEL 数据选择、无控制发散），逐像素写 `0x8000|(x<<7)|y`；对齐手写 `_edge_draw_` 宏
 - `solid`（v0.4）：八棱锥双轴旋转 + Gouraud 画家填充（对齐手写 `render3d/kernels/spin.asm`）。`solid.emit_tables(k)` 声明 VT/FACETAB/VSCR/SCR/FRAME；`solid.project_all(k, frame)` 双轴旋转投影到 VSCR；`solid.painter_sort(k)` 按每面 z 之和排序远→近；`solid.painter_loop(k, frame, cull=False)` 画家逐面填充（含 ROW/PX 双层循环、SCR 暂存 cR、SCR[60] 面计数）。**v0.5 起 `cull=True` 开启背面剔除**：逐面用屏幕有符号面积判朝向，背面跳过填充与其 SYNC；凸体上剔除背面不改变可见画面但显著减少填充指令
 
