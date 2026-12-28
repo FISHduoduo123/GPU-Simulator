@@ -383,3 +383,240 @@ def gouraud_triangle(k, v0, v1, v2, colors, prefix=""):
     k.bra(lrow)
     k.label(lrow_done)
     k.sync()
+
+
+# ============================================================================
+# 纹理映射三角形：Gouraud 光栅化骨架 + 逐像素纹理采样（RGB565）
+# ============================================================================
+def textured_triangle(k, v0, v1, v2, uvs, texture, tex_w, tex_h, prefix=""):
+    """纹理映射三角形：顶点 (x,y) 沿边插值 (u,v)，行内再插值，逐像素采样 RGB565 纹理。
+
+    v0/v1/v2 : (x, y) 屏幕坐标（int 字面量或 U16 VReg）
+    uvs      : 三个顶点的 (u, v) 纹理坐标（fp16 数值），与顶点顺序一一对应
+    texture  : 纹理数据表名（由调用方 ``k.data(name, values)`` 声明，RGB565 半字数组）
+    tex_w/h  : 纹理尺寸（正整数）；u/v 会被钳到 [0, tex_w-1] / [0, tex_h-1]
+    prefix   : 数据表名/标签前缀（同一 kernel 多次调用时避免符号冲突）
+
+    生成的数据表：VTX（顶点 uv fp16，3×2）、SCX(6)/SYA/SYB/SYC/SIDX(3)/SDY(3)/SCL(2)/SCE(1)。
+    结束时 SYNC；REFRESH 由调用方 ``fb.refresh(k)`` 发射。
+    """
+    if not isinstance(prefix, str):
+        raise BuildError("textured_triangle: prefix 必须是字符串")
+    if len(uvs) != 3:
+        raise BuildError("textured_triangle: uvs 需要 3 个顶点的 (u,v)")
+    flat = []
+    for uv in uvs:
+        if len(uv) != 2:
+            raise BuildError("textured_triangle: 每个顶点需要 (u,v)")
+        for ch in uv:
+            if isinstance(ch, bool) or not isinstance(ch, (int, float)):
+                raise BuildError("textured_triangle: 纹理坐标必须是数值: %r" % (ch,))
+            flat.append(float(ch))
+    if isinstance(tex_w, bool) or not isinstance(tex_w, int) or tex_w <= 0:
+        raise BuildError("textured_triangle: tex_w 必须是正整数")
+    if isinstance(tex_h, bool) or not isinstance(tex_h, int) or tex_h <= 0:
+        raise BuildError("textured_triangle: tex_h 必须是正整数")
+    if not isinstance(texture, str) or not texture:
+        raise BuildError("textured_triangle: texture 必须是数据表名")
+
+    VTX = prefix + "VTX"
+    SCX = prefix + "SCX"
+    SYA = prefix + "SYA"
+    SYB = prefix + "SYB"
+    SYC = prefix + "SYC"
+    SIDX = prefix + "SIDX"
+    SDY = prefix + "SDY"
+    SCL = prefix + "SCL"
+    SCE = prefix + "SCE"
+    if any(d.name == VTX for d in k.data_items):
+        raise BuildError("textured_triangle: 数据表 %r 已存在（同一 kernel 只调用一次，或换 prefix）" % VTX)
+    k.data(VTX, flat)
+    k.space(SCX, 6)
+    k.space(SYA, 1)
+    k.space(SYB, 1)
+    k.space(SYC, 1)
+    k.space(SIDX, 3)
+    k.space(SDY, 3)
+    k.space(SCL, 2)
+    k.space(SCE, 1)
+
+    xA, yA = _coord(k, v0[0]), _coord(k, v0[1])
+    xB, yB = _coord(k, v1[0]), _coord(k, v1[1])
+    xC, yC = _coord(k, v2[0]), _coord(k, v2[1])
+    ciA = k.const(0)
+    ciB = k.const(1)
+    ciC = k.const(2)
+    tmp_sort = k.new_reg(U16, "swap")
+
+    # ---- 1) 顶点按 y 升序重排（x、y、uv 索引一起交换） ----
+    def cswap(xa, ya, ca, xb, yb, cb):
+        with k.if_(ya > yb):
+            k.set(tmp_sort, xa)
+            k.set(xa, xb)
+            k.set(xb, tmp_sort)
+            k.set(tmp_sort, ya)
+            k.set(ya, yb)
+            k.set(yb, tmp_sort)
+            k.set(tmp_sort, ca)
+            k.set(ca, cb)
+            k.set(cb, tmp_sort)
+
+    cswap(xA, yA, ciA, xB, yB, ciB)
+    cswap(xB, yB, ciB, xC, yC, ciC)
+    cswap(xA, yA, ciA, xB, yB, ciB)
+
+    _st(k, yA, SYA)
+    _st(k, yC, SYC)
+    _st(k, yB, SYB)
+
+    two = k.const(2)
+    ciA *= two
+    ciB *= two
+    ciC *= two
+    _st(k, ciA, SIDX, 0)
+    _st(k, ciB, SIDX, 1)
+    _st(k, ciC, SIDX, 2)
+
+    # ---- 2) 三条边的斜率与端点 x（fp16），写入 SDY / SCX ----
+    invAB = k.hrecip(k.i2f(yB - yA))
+    _st(k, invAB, SDY, 0)
+    stepAB = _hfma0(k, k.i2f(xB - xA), invAB)
+    xfAB = k.i2f(xA)
+    _st(k, xfAB, SCX, 0)
+    _st(k, stepAB, SCX, 3)
+
+    invBC = k.hrecip(k.i2f(yC - yB))
+    _st(k, invBC, SDY, 2)
+    stepBC = _hfma0(k, k.i2f(xC - xB), invBC)
+    xfBC = k.i2f(xB)
+    _st(k, stepBC, SCX, 4)
+    _st(k, xfBC, SCX, 1)
+
+    invAC = k.hrecip(k.i2f(yC - yA))
+    _st(k, invAC, SDY, 1)
+    stepAC = _hfma0(k, k.i2f(xC - xA), invAC)
+    xfAC = k.i2f(xA)
+    _st(k, xfAC, SCX, 2)
+    _st(k, stepAC, SCX, 5)
+
+    # ---- 3) 行循环 ----
+    row = k.mov(yA)
+    lrow = prefix + "ROW"
+    lrow_done = prefix + "ROW_DONE"
+    lpx = prefix + "PX"
+    lpx_done = prefix + "PX_DONE"
+
+    k.label(lrow)
+    yc = _ld(k, SYC)
+    k.braf(lrow_done, row == yc)
+
+    xf_ab = _ldf(k, SCX, 0)
+    xf_bc = _ldf(k, SCX, 1)
+    xf_ac = _ldf(k, SCX, 2)
+    yb = _ld(k, SYB)
+
+    xl = k.new_reg(U16, "xl")
+    with k.if_(row < yb):
+        k.set(xl, k.f2i(xf_ab))
+    with k.else_():
+        k.set(xl, k.f2i(xf_bc))
+    xr = k.f2i(xf_ac)
+    tmp_px = k.new_reg(U16, "swap_px")
+    with k.if_(xl > xr):
+        k.set(tmp_px, xl)
+        k.set(xl, xr)
+        k.set(xr, tmp_px)
+
+    _clip_span_x(k, xl, xr)
+
+    span = xr - xl
+    inv_span = k.new_reg(F16, "inv_span")
+    with k.if_(span == 0):
+        k.set(inv_span, 0.0)
+    with k.else_():
+        k.set(inv_span, k.hrecip(k.i2f(span)))
+
+    addr_l = ((xl << 7) | k.const(0x8000)) | row
+    addr_r = ((xr << 7) | k.const(0x8000)) | row
+    _st(k, addr_r, SCE)
+    t = k.new_reg(F16, "t")
+    k.set(t, 0.0)
+
+    # ---- 4) 右端 uv：沿 AC 边按 tR = (row-yA)*invDyAC 插值 ----
+    tA = k.i2f(row - _ld(k, SYA))
+    inv_ac = _ldf(k, SDY, 1)
+    tR = _hfma0(k, tA, inv_ac)
+    pA = k.address(VTX) + _ld(k, SIDX, 0)
+    pC = k.address(VTX) + _ld(k, SIDX, 2)
+    uA = k.as_f16(k.ldr(pA, 0))
+    uC = k.as_f16(k.ldr(pC, 0))
+    uR = k.hfma(uC - uA, tR, uA)
+    vA = k.as_f16(k.ldr(pA, 1))
+    vC = k.as_f16(k.ldr(pC, 1))
+    vR = k.hfma(vC - vA, tR, vA)
+    _st(k, uR, SCL, 0)
+    _st(k, vR, SCL, 1)
+
+    # ---- 5) 左端 uv：row<yB 用 AB 边，否则用 BC 边 ----
+    uL = k.new_reg(F16, "ul")
+    vL = k.new_reg(F16, "vl")
+    with k.if_(row < yb):
+        tAB = _hfma0(k, k.i2f(row - _ld(k, SYA)), _ldf(k, SDY, 0))
+        pa = k.address(VTX) + _ld(k, SIDX, 0)
+        pb = k.address(VTX) + _ld(k, SIDX, 1)
+        ua = k.as_f16(k.ldr(pa, 0))
+        ub = k.as_f16(k.ldr(pb, 0))
+        k.set(uL, k.hfma(ub - ua, tAB, ua))
+        va = k.as_f16(k.ldr(pa, 1))
+        vb = k.as_f16(k.ldr(pb, 1))
+        k.set(vL, k.hfma(vb - va, tAB, va))
+    with k.else_():
+        tBC = _hfma0(k, k.i2f(row - yb), _ldf(k, SDY, 2))
+        pb2 = k.address(VTX) + _ld(k, SIDX, 1)
+        pc2 = k.address(VTX) + _ld(k, SIDX, 2)
+        ub2 = k.as_f16(k.ldr(pb2, 0))
+        uc2 = k.as_f16(k.ldr(pc2, 0))
+        k.set(uL, k.hfma(uc2 - ub2, tBC, ub2))
+        vb2 = k.as_f16(k.ldr(pb2, 1))
+        vc2 = k.as_f16(k.ldr(pc2, 1))
+        k.set(vL, k.hfma(vc2 - vb2, tBC, vb2))
+
+    # ---- 6) uv 差：du = uR - uL, dv = vR - vL；恢复 addrEnd ----
+    uR2 = k.as_f16(k.ldr(k.address(SCL), 0))
+    vR2 = k.as_f16(k.ldr(k.address(SCL), 1))
+    du = uR2 - uL
+    dv = vR2 - vL
+    addr_end = _ld(k, SCE)
+
+    # ---- 7) 行内像素循环：u = uL + du*t, v = vL + dv*t，采样纹理 ----
+    k.label(lpx)
+    k.braf(lpx_done, addr_end < addr_l)
+    with k.if_(row >= k.const(0)):
+        with k.if_(row <= k.const(SCREEN_Y_MAX)):
+            u = k.hfma(du, t, uL)
+            v = k.hfma(dv, t, vL)
+            ui = k.f2i(k.hmin(k.hmax(u, k.fconst(0.0)), k.fconst(float(tex_w - 1))))
+            vi = k.f2i(k.hmin(k.hmax(v, k.fconst(0.0)), k.fconst(float(tex_h - 1))))
+            off = vi * k.const(tex_w) + ui
+            pix = k.ldr(k.address(texture), off)
+            k.str(pix, addr_l, 0)
+    addr_l += k.const(128)
+    t += inv_span
+    k.bra(lpx)
+    k.label(lpx_done)
+
+    # ---- 8) 边端点 x 累加 step，写回 SCX；row++ ----
+    bx = k.address(SCX)
+    a0 = k.as_f16(k.ldr(bx, 0))
+    a0 += k.as_f16(k.ldr(bx, 3))
+    k.str(a0, bx, 0)
+    a1 = k.as_f16(k.ldr(bx, 1))
+    a1 += k.as_f16(k.ldr(bx, 4))
+    k.str(a1, bx, 1)
+    a2 = k.as_f16(k.ldr(bx, 2))
+    a2 += k.as_f16(k.ldr(bx, 5))
+    k.str(a2, bx, 2)
+    row += k.const(1)
+    k.bra(lrow)
+    k.label(lrow_done)
+    k.sync()

@@ -128,3 +128,7 @@
   - `proj.persp(k, x, y, z, d, ox=128, oy=64)`：透视投影 `sx = ox + f2i(x·d/z)`、`sy = oy − f2i(y·d/z)`；用 `hrecip` 求 1/z、`hfma` 做 x·d、`f2i`（RNE）取整，与手写投影公式逐项对应。
   - 新增 `render3d/py/tests/test_proj_persp.py`（类型校验 + HRECIP/HFMA/HCVT 指令生成 + 数值正确性：z=1→sx=192、z=2→sx=160 收缩一半）；44 个非 tempfile 测试全绿。
   - pygen README 同步 `proj.persp` 条目。
+- 2026-12-28：**render3d 纹理映射部件 `raster.textured_triangle`**——Doom 式渲染管线的核心能力。
+  - `raster.textured_triangle(k, v0, v1, v2, uvs, texture, tex_w, tex_h, prefix="")`：在 Gouraud 光栅化骨架上，把「插值颜色」换成「插值 (u,v) → 采样 RGB565 纹理」；u/v 沿边/行内双线性插值，钳到 [0,tex_w-1]/[0,tex_h-1]，`vi*tex_w+ui` 采样。
+  - 新增 `render3d/py/tests/test_textured_triangle.py`（1×1 单色全填充 + 2×2 棋盘格四色全采样）；新增示例 `render3d/examples/tex_tri_gen.py`（2×2 棋盘格三角形，9338 像素、4 色）。
+  - 46 个非 tempfile 测试全绿；端到端生成→汇编→sim3d 跑通。
