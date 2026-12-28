@@ -158,7 +158,6 @@ def gouraud_triangle(k, v0, v1, v2, colors, prefix=""):
     v0/v1/v2 : (x, y) 顶点坐标（int 字面量或 U16 VReg）
     colors   : 三个顶点的 ``(r, g, b)`` fp16 数值（如 (31.0, 0.0, 0.0)），与顶点顺序一一对应
     prefix   : 数据表名/标签前缀（同一 kernel 多次调用时避免符号冲突；单次调用留空）
-
     生成的数据表（`.DATA`）：VCOL（顶点色 fp16，3×3 半字）、SCX(6)/SYA/SYB/SYC/SIDX(3)/
     SDY(3)/SCL(3)/SCE(1) 为对齐手写实现的临时表。共 22 个半字。
     结束时 SYNC；REFRESH 由调用方 ``fb.refresh(k)`` 发射（与手写 tri.asm 尾部一致）。
@@ -396,7 +395,7 @@ def gouraud_triangle(k, v0, v1, v2, colors, prefix=""):
 # ============================================================================
 # 纹理映射三角形：Gouraud 光栅化骨架 + 逐像素纹理采样（RGB565）
 # ============================================================================
-def textured_triangle(k, v0, v1, v2, uvs, texture, tex_w, tex_h, prefix=""):
+def textured_triangle(k, v0, v1, v2, uvs, texture, tex_w, tex_h, prefix="", depth=None, zbuf="ZBUF"):
     """纹理映射三角形：顶点 (x,y) 沿边插值 (u,v)，行内再插值，逐像素采样 RGB565 纹理。
 
     v0/v1/v2 : (x, y) 屏幕坐标（int 字面量或 U16 VReg）
@@ -404,6 +403,9 @@ def textured_triangle(k, v0, v1, v2, uvs, texture, tex_w, tex_h, prefix=""):
     texture  : 纹理数据表名（由调用方 ``k.data(name, values)`` 声明，RGB565 半字数组）
     tex_w/h  : 纹理尺寸（正整数）；u/v 会被钳到 [0, tex_w-1] / [0, tex_h-1]
     prefix   : 数据表名/标签前缀（同一 kernel 多次调用时避免符号冲突）
+    depth    : 可选。int（0..15）或 U16 vreg 常量；给出时逐像素走 Z 缓冲 4bit 深度测试
+               （``zbuffer.write``，新深度 > 已存深度才写），Z 表须先 ``zbuffer.alloc/clear``
+    zbuf     : Z 缓冲数据表名（仅 depth 给出时使用，默认 "ZBUF"）
 
     生成的数据表：VTX（顶点 uv fp16，3×2）、SCX(6)/SYA/SYB/SYC/SIDX(3)/SDY(3)/SCL(2)/SCE(1)。
     结束时 SYNC；REFRESH 由调用方 ``fb.refresh(k)`` 发射。
@@ -607,7 +609,10 @@ def textured_triangle(k, v0, v1, v2, uvs, texture, tex_w, tex_h, prefix=""):
             vi = k.f2i(k.hmin(k.hmax(v, k.fconst(0.0)), k.fconst(float(tex_h - 1))))
             off = vi * k.const(tex_w) + ui
             pix = k.ldr(k.address(texture), off)
-            k.str(pix, addr_l, 0)
+            if depth is None:
+                k.str(pix, addr_l, 0)
+            else:
+                _zbuffer.write(k, addr_l, depth, pix, name=zbuf)
     addr_l += k.const(128)
     t += inv_span
     k.bra(lpx)

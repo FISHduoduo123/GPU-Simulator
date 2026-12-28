@@ -74,7 +74,7 @@ k.write_asm("tri_flat_gen.asm")
 - `raster.flat_triangle(k, v0, v1, v2, color)`：平直着色三角形（顶点 y 排序 → fp16 边斜率 → 行/span 循环写 RGB565），结束 `SYNC`；输入可为 int 字面量或 U16 VReg。**v0.5 起内置屏幕裁剪**：行钳到 `[0,127]`、span 与 `[0,255]` 相交才填充并钳 x，越界部分不写像素（不再环绕写坏地址）
 - `raster.flat_triangle(k, v0, v1, v2, color, depth=None, zbuf="ZBUF")`：可选 `depth`（int 0..15 或 U16 vreg 常量）开启 Z 缓冲 4bit 深度测试——逐像素经 `zbuffer.write` 判「新深度 > 已存深度」才写颜色并更新 Z（Z 表须先 `zbuffer.alloc/clear`）
 - `raster.gouraud_triangle(k, v0, v1, v2, colors, prefix="")`（v0.2）：Gouraud 着色三角形（对齐手写 `render3d/kernels/tri.asm`）。`colors` 为三顶点 `(r,g,b)` fp16 数值；自动声明 `.DATA` 表 `VCOL/SCX/SYA/SYB/SYC/SIDX/SDY/SCL/SCE`；结束时 `SYNC`（REFRESH 由调用方发射）。**v0.5 起内置屏幕裁剪**（span 钳 x + 行有效守卫，越界行不写像素）
-- `raster.textured_triangle(k, v0, v1, v2, uvs, texture, tex_w, tex_h, prefix="")`：纹理映射三角形——Gouraud 光栅化骨架上，把「插值颜色」换成「插值 (u,v) → 采样 RGB565 纹理」；u/v 钳到纹理范围；结束时 `SYNC`
+- `raster.textured_triangle(k, v0, v1, v2, uvs, texture, tex_w, tex_h, prefix="", depth=None, zbuf="ZBUF")`：纹理映射三角形——Gouraud 光栅化骨架上，把「插值颜色」换成「插值 (u,v) → 采样 RGB565 纹理」；u/v 钳到纹理范围；结束时 `SYNC`。可选 `depth`（int 0..15 或 U16 vreg 常量）开启 Z 缓冲 4bit 深度测试（同 flat_triangle）
 - `fb.rearm(k)`（v0.2）：写 `0x0000 = 0`，重臂 REFRESH（每帧开头）
 - `fb.refresh(k)`：`STR 1 → 0x0000`（REFRESH）
 - `lut.sin_cos_tables(n=64)` / `lut.add_rotation_tables(k, n=64)`（v0.2）：fp16 `COSTAB`/`SINTAB` 自动生成，默认 64 项与 `spin.asm` 的表示逐位一致

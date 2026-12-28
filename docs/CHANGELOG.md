@@ -137,3 +137,7 @@
   - `raster.flat_triangle` 新增可选 `depth` 参数：给出时逐像素走 Z 缓冲（`depth=None` 保持直写行为，golden 不受影响）。
   - 新增 `test_zbuffer.py`（5 测试：写语义/打包、范围校验、远先近后/近先远后/同深度）；新增示例 `zbuf_gen.py`（近红先画、远绿后画 → 绿被拒绝，9338 像素全红）。
   - 51 个非 tempfile 测试全绿。已知无害告警：zbuf 示例触发 spill 重载落在 r15（汇编器提示栈基址覆盖），内核无 PUSH/POP 不受影响；不能保留 r15（spin 黄金内核需全部 16 个物理寄存器）。
+- 2026-12-28：**纹理三角形接入 Z 缓冲**——`textured_triangle` 新增 `depth` 参数（int 0..15 或 U16 vreg 常量），逐像素经 `zbuffer.write` 深度测试；`depth=None` 保持直写。
+  - 新增 `test_zbuffer_integration.py`（3 测试：纹理近先远后被拒、纹理 depth=None 直写回归、Gouraud 显式拒绝 depth）。
+  - Gouraud 暂不支持 depth：像素循环峰值活跃 12 寄存器 + Z 测试临时量超 16 个物理寄存器，pygen spill 对循环携带值不收敛（已知局限，已回退该参数，不留崩溃 API）。
+  - 54 个非 tempfile 测试全绿。
