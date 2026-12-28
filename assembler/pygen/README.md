@@ -2,7 +2,7 @@
 
 Python 里以「像汇编的 Python」编写 GPU kernel：每条调用**立即**追加一条带虚拟寄存器的 IR 指令，
 最后统一做线性扫描寄存器分配并输出 `.asm` 文本。24bit 编码、内存布局、SYNC 静态检查、`.hex`
-生成全部交给现有汇编器（`assembler/py/assembler.py` 或 Rust 版），pygen 不复制编码逻辑。
+生成全部交给现有汇编器（`assembler/compiler/py/assembler.py` 或 Rust 版），pygen 不复制编码逻辑。
 
 设计文档：`docs/superpowers/specs/2026-12-24-pygen-render-pipeline-design.md`。
 
@@ -10,16 +10,16 @@ Python 里以「像汇编的 Python」编写 GPU kernel：每条调用**立即**
 
 ```bash
 # 用 pygen 生成 tri_flat 等价内核（不给输出路径则打印到 stdout）
-python assembler/pygen/examples/tri_flat_gen.py work/pygen/tri_flat_gen.asm
+python render3d/examples/tri_flat_gen.py work/pygen/tri_flat_gen.asm
 
 # 用现有 Python 汇编器编码（Rust 版同理）
-python assembler/py/assembler.py work/pygen/tri_flat_gen.asm work/pygen/tri_flat_gen.hex
+python assembler/compiler/py/assembler.py work/pygen/tri_flat_gen.asm work/pygen/tri_flat_gen.hex
 
 # 单元 + 编译 + golden 对拍（stdlib unittest，无需 pytest）
-python -m unittest discover -s assembler/pygen/tests -t assembler
+python -m unittest discover -s render3d/tests -t render3d
 ```
 
-验收（golden，均在 `assembler/sim3d.py` 解释器上逐半字比较帧缓冲 0x8000–0xFFFF）：
+验收（golden，均在 `render3d/sim3d.py` 解释器上逐半字比较帧缓冲 0x8000–0xFFFF）：
 
 - v0.1 `tri_flat_gen.py` ↔ 手写 `tri_flat.asm`：8851 个非零像素，0 差异
 - v0.2 `tri_gouraud_gen.py` ↔ 手写 `tri.asm`：8851 个非零像素、2021 种颜色，0 差异
@@ -31,9 +31,10 @@ python -m unittest discover -s assembler/pygen/tests -t assembler
 ```python
 import sys
 sys.path.insert(0, "assembler")
+sys.path.insert(0, "render3d")
 
 from pygen import Kernel
-from pygen.components import fb, raster
+from components import fb, raster
 
 k = Kernel("tri_flat_gen", grid=(4, 4), warp=(2, 2))
 tid = k.tid()
@@ -66,7 +67,7 @@ k.write_asm("tri_flat_gen.asm")
 - 位重解释：`k.as_f16(u16)` / `k.as_u16(f16)`（MOV d s，用作内存表 fp16 值进出）
 - 输出：`k.emit(annotate=False) -> str`、`k.write_asm(path)`
 
-### 组件（`pygen.components`）
+### 组件（`render3d/components`，基于 pygen 生成器）
 
 - `fb.clear(k, tid)`：16 线程协作清屏（每线程 2048 半字、步长 16 半字；`addr = 0x8000 + (tid>>8) + ((tid&255)<<1) + (block_x<<2) + (block_y<<3)`），结束 `SYNC`
 - `fb.refresh(k)`：`STR 1 → 0x0000`（REFRESH）
@@ -90,14 +91,14 @@ k.write_asm("tri_flat_gen.asm")
 
 ## 测试
 
-`assembler/pygen/tests/`（stdlib `unittest`）：
+`render3d/tests/`（stdlib `unittest`）：
 
 | 文件 | 覆盖 |
 |---|---|
 | `test_builder.py` | 运算符/类型、条件规范化（GT/LE 交换操作数）、if/else/while 标签结构、异常、数据/配置文本 |
 | `test_regalloc.py` | 不相交区间复用、重叠区区分、循环携带值、寄存器耗尽报错、池范围 |
 | `test_emit.py` | 头部/.CONFIG/指令文本、annotate 注释、MOV 特殊寄存器与访存操作数 |
-| `test_compile.py` | 示例生成的 `.asm` 经 `assembler/py/assembler.py` 编译成功且无告警 |
+| `test_compile.py` | 示例生成的 `.asm` 经 `assembler/compiler/py/assembler.py` 编译成功且无告警 |
 | `test_golden.py` | `sim3d.py` 解释器跑手写与生成两版 `.hex`，帧缓冲逐半字相等（tri_flat） |
 | `test_gouraud.py` | Gouraud 组件 helper、参数校验；生成 `tri_gouraud_gen.asm` 与手写 `tri.asm` 在 `sim3d.py` 上帧缓冲逐半字相等（8851 非零像素、2021 色） |
 | `test_lut_frame.py` | LUT 与 `spin.asm` 的 COSTAB/SINTAB 逐位相等、`add_rotation_tables` 重复/非法表长报错；`frame_tick/frame_read/fb.rearm` 发射与编译（含自链 `next_kernel`） |

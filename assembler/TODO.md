@@ -9,7 +9,7 @@
 
 - ✅ 2026-12-09：镜像基址 0 → **地址 1**（地址 0 保留、填 0，原因：留作其他设备控制映射）
   - 启动列表、`.data`、g_* 运行时数据、`.text` 全部后移 1 字；保留区进布局报告
-  - Rust（`src/main.rs`）与 Python（`py/assembler.py`）双实现同步；`cargo check` ✅ / `py_compile` ✅
+  - Rust（`compiler/src/main.rs`）与 Python（`compiler/py/assembler.py`）双实现同步；`cargo check` ✅ / `py_compile` ✅
   - 文档：README.md §2.2/§3/§5/§6/§8、docs/CHANGELOG.md
   - 已提交并推送 `dc57d83`（`main`）
 
@@ -56,7 +56,7 @@
 - ☐ **端到端 golden test**：`examples/*.asm → .hex → 与期望文件对比`，防回归不是可选项。
 - ☐ **版本号**：`Cargo.toml` 仍为 `1.0.0`，本次是破坏性格式变更 → `1.1.0`（或 2.0.0），
   同步 `Cargo.lock`、README §8 版本历史。
-- ☐ **`.hex` 格式钉成文档**：`src/main.rs` 的 `render()` 与 GPU 侧 hex 加载器各自实现同一格式，
+- ☐ **`.hex` 格式钉成文档**：`compiler/src/main.rs` 的 `render()` 与 GPU 侧 hex 加载器各自实现同一格式，
   没有任何一份「唯一事实来源」。补一页 `docs/` 说明（行格式、地址列、大端半字、地址 0 保留、
   启动列表布局），防止再出「两边各改一半」。
 

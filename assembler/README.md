@@ -5,7 +5,7 @@
 | 项 | 说明 |
 |---|---|
 | 交付形态 | 命令行 `assembler <输入.asm> <输出.hex>`；另有功能等价的 Python 版（§1.2） |
-| 源码 | Rust：单文件 `src/main.rs`（含内联单元测试）；Python：单文件 `py/assembler.py`（纯标准库） |
+| 源码 | Rust：单文件 `compiler/src/main.rs`（含内联单元测试）；Python：单文件 `compiler/py/assembler.py`（纯标准库） |
 | 状态 | Rust 单测全绿，clippy / fmt 干净；Python 版与 Rust 版对拍一致 |
 
 ## 1. 运行
@@ -15,11 +15,11 @@
 ```bash
 cd assembler
 cargo build --release
-cargo run -- examples/bresenham.asm target/bresenham.hex       # 画线示例（Bresenham）
-cargo run -- examples/display_test.asm target/display_test.hex # 四色条显示
+cargo run -- compiler/examples/bresenham.asm target/bresenham.hex       # 画线示例（Bresenham）
+cargo run -- compiler/examples/display_test.asm target/display_test.hex # 四色条显示
 ```
 
-**快速编译**：`examples\compile.bat` —— 把一个或多个 `.asm` 文件拖到图标上（或 `examples\compile.bat <a.asm> [b.asm ...]`），每个输入自动在同目录生成同名 `.hex`；脚本自动以项目根目录为工作目录，优先用已编译的 `target\x86_64-pc-windows-gnu\release\assembler.exe`（与仓库根 `.cargo/config.toml` 的目标一致），没有则先 `cargo build --release --target x86_64-pc-windows-gnu`。
+**快速编译**：`compiler\examples\compile.bat` —— 把一个或多个 `.asm` 文件拖到图标上（或 `compiler\examples\compile.bat <a.asm> [b.asm ...]`），每个输入自动在同目录生成同名 `.hex`；脚本自动以项目根目录为工作目录，优先用已编译的 `target\x86_64-pc-windows-gnu\release\assembler.exe`（与仓库根 `.cargo/config.toml` 的目标一致），没有则先 `cargo build --release --target x86_64-pc-windows-gnu`。
 
 - 错误与警告走 **stderr**（带 `文件:行号` 定位）；成功退出码 0。
 - 编译**成功**时向 **stdout** 打印四段报告（§6）。
@@ -27,12 +27,12 @@ cargo run -- examples/display_test.asm target/display_test.hex # 四色条显示
 
 ### 1.2 Python 版
 
-`py/assembler.py` 是 Rust 版的**功能等价移植**（纯标准库，无需 Rust 工具链）：
+`compiler/py/assembler.py` 是 Rust 版的**功能等价移植**（纯标准库，无需 Rust 工具链）：
 
 ```bash
 cd assembler
-python py/assembler.py examples/bresenham.asm target/bresenham.hex       # 画线示例（Bresenham）
-python py/assembler.py examples/display_test.asm target/display_test.hex # 四色条显示
+python compiler/py/assembler.py compiler/examples/bresenham.asm target/bresenham.hex       # 画线示例（Bresenham）
+python compiler/py/assembler.py compiler/examples/display_test.asm target/display_test.hex # 四色条显示
 ```
 
 - 输出 `.hex`、stdout 四段报告、stderr 告警/错误定位均与 Rust 版**逐字节一致**。
@@ -168,7 +168,7 @@ DONE
 - **分支 / CALL 目标**：标签名或 16bit 数值表达式，编码进 f1..f4（`addr<<4`），f5 留属性/cond。
 - **SYNC 配对契约静态检查**（2026-12-24，`lint_kernel`）：编译期检查 `SYNC` 是否被可能发散的分支控制（控制依赖于条件依赖 `warp_id`/`block_x`/`block_y` 的 BRAF 区域）。检测到则打 stderr 警告（不报错、照常编码）。污染源：`MOV type 0010/0011/0100`（warp 间可能不同）；`0001`（warp_thread_id，各 warp 一致）与 `0101/0110`（grid_x/grid_y，kernel 级常量）不污染；`LDR/POP/AT*` 载入值不污染（跨 warp 差异不可静态判定，见 `docs/warp/sync_spec.md` §5）。误报可能：if/else 两侧对称包含 SYNC 时。
 - **r15 告警**：`r15` 为栈基址。读内存类指令（`LDR`/`POP`/`ATADD`/`ATSWAP`/`ATCAS`）目的寄存器为 `r15` 时打 stderr 警告（不报错，照常编码）。
-- 完整助记符见 `KNOWN_MNEMONICS`（`src/main.rs` 内）。
+- 完整助记符见 `KNOWN_MNEMONICS`（`compiler/src/main.rs` 内）。
 
 ## 3. 内存布局（半字寻址）
 
@@ -241,11 +241,12 @@ ASCII 表格，列宽按终端显示宽度计算（CJK 计 2 列），边框严�
 assembler/
 ├── Cargo.toml / Cargo.lock
 ├── .gitignore
-├── README.md
-├── src/main.rs        # Rust 全部源码（单文件 + 内联测试）
-├── py/assembler.py    # Python 版（纯标准库，与 Rust 版对拍一致）
-├── sim3d.py           # 极简 Python ISA 解释器（render3d 内核验证用，verify_*.py / edge_check.py 加载）
-└── examples/          # bresenham.asm（画线）/ display_test.asm（RGB 四色条）/ gpu_core.inc（.define 宏头）/ compile.bat（拖拽编译脚本，§1.1）
+├── README.md / TODO.md
+├── compiler/            # 编译器（Rust + Python 同一文件夹）
+│   ├── src/main.rs     # Rust 全部源码（单文件 + 内联测试）
+│   ├── py/assembler.py # Python 版（纯标准库，与 Rust 版对拍一致）
+│   └── examples/       # bresenham.asm（画线）/ display_test.asm（RGB 四色条）/ gpu_core.inc（.define 宏头）/ compile.bat（拖拽编译脚本，§1.1）
+└── pygen/              # 汇编生成器（pygen，渲染管线的 Python 汇编生成器；核心生成器 builder/emit/ir/regalloc/optimize/spill/errors/__init__）
 ```
 
 ## 8. 版本历史

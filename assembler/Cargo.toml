@@ -2,4 +2,8 @@
 name = "assembler"
 version = "1.0.0"
 edition = "2021"
-description = "GPU 汇编编译器：.asm → 24bit 指令流 + 整段半字内存镜像（含宏系统，单文件 src/main.rs，输出简易文本 .hex）"
+description = "GPU 汇编编译器：.asm → 24bit 指令流 + 整段半字内存镜像（含宏系统，单文件 compiler/src/main.rs，输出简易文本 .hex）"
+
+[[bin]]
+name = "assembler"
+path = "compiler/src/main.rs"

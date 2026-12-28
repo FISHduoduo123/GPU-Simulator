@@ -116,8 +116,8 @@ spin 的旋转角速度相对 v6 翻倍（θ: `frame>>1`，φ: `frame>>2`）。
 模拟器是 ISA 级逐位符号执行器（fp16 走 numpy 语义），不跑真机也能逐像素对比：
 
 ```bash
-python assembler/py/assembler.py render3d/kernels/cube.asm render3d/cube.hex
-cd assembler
+python assembler/compiler/py/assembler.py render3d/kernels/cube.asm render3d/cube.hex
+cd render3d
 python verify_full.py 0 1 2 ...     # spin：sim vs Python 参考模型，逐像素对比，差异=0
 python verify_cubes.py 0 1 2 9 63   # cube：同上
 # 注：verify_cubes.py 内 FRAME 的绝对地址写死（当前 0x031D）；改动 cube.asm 代码使 FRAME 偏移后需用汇编器输出的
