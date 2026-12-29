@@ -164,3 +164,4 @@
   - 新增 `render3d/py/package/build_package.py`：组装 → 强制对拍 → 打包 `dist/pipeline/<name>/{<name>.hex, manifest.json, SHA256SUMS}`（manifest 钉死 ISA/镜像布局/显示协议契约 + 实测金标 nonzero_pixels/instructions）。
   - 新增 `render3d/py/tests/test_package.py`（5 例：产物齐全 / manifest 字段 / SHA256 校验 / 真机可加载）。
   - 新增 `docs/packaging.md`（包格式与真机加载约定）；render3d/README 增补「真机等价性验证与管线包」。测试 94 个全绿。
+- 2026-12-29：**根 README 重构**——217 行精简为面向用户的自述（特性/快速上手/命令行/渲染管线/目录/文档）；移除 `--trace` 三表逐列含义到新文档 `docs/cli_output.md`（README 内链接指向它），避免 README 过度技术化。
