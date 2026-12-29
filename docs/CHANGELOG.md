@@ -150,3 +150,9 @@
   - 新增 `render3d/py/_workdir.py`（仓库内 `work/unit/<tag>` 上下文管理器，替代 `tempfile.TemporaryDirectory`）。
   - test_compile/test_golden/test_gouraud/test_lut_frame/test_spill/test_spin/test_tetra 改用 `workdir`。
   - 73 个测试全部通过（0 错误 0 失败）。
+- 2026-12-29：**verify_cubes 假差异修复 + 首个端到端透视投影内核 cube_persp**。
+  - verify_cubes 根因：内核在渲染前执行 `FRAME++`，实际渲染帧 = frame0+1，而参考模型按 frame0 投影 → 差 1 步旋转的 1056 像素假差异；`render_ref(frame0)` 改为 `(frame0+1)&0xFFFF` 后 0 差异（cube.hex 重汇编逐字节一致，非过期问题）。
+  - 新增 `render3d/asm/kernels/cube_persp.asm`：以 cube.asm 为基，投影宏换 `proj.persp` 契约透视除法（`HRECIP(Z)` + `HFMA(X,d,0)·invZ`，d=128），`OFFTAB` 每 cube 3 半字 `(tx,ty,tz)`、4 排纵深 tz=288/224/160/96 远→近排序（近排屏幕更大、更靠下）。
+  - 新增 `render3d/py/verify/verify_cube_persp.py`（fp16 参考模型；每次运行现场汇编并从汇编器标签表解析 FRAME 地址，无硬编码地址/过期 .hex 问题）与 `render3d/py/tests/test_cube_persp.py`（frame0=0/7 逐像素 0 差异）。
+  - 10 个角度帧全部 0 差异；测试套件 75 个全绿。
+- 2026-12-29：**收尾清理（待解决清单 E 项）**——删除孤儿 `render3d/asm/generated/spin_gen.asm`（生成器示例已删、无引用；`generated/` 目录随之移除）；删除过期打包产物 `dist/pipeline_studio{,.zip}`（引用已删除的旧内核路径，源 `tools/pipeline_studio/` 不存在、无法再生）；r15 栈基址警告已在 `assembler/README.md` 有正式条目（LDR→r15 告警不报错，PUSH/POP 前勿用 r15 读内存）。

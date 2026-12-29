@@ -22,13 +22,15 @@
 | `draw.line` / `lut` / `frame` / `fb` / `solid` | Bresenham 线框 / 旋转 LUT / 帧循环 / 显存控制 / 八棱锥实体 |
 
 所有光栅化组件内置屏幕裁剪（v0.5）；`solid.painter_loop(cull=True)` 内置背面剔除。
-验证见 `py/tests/`（73 个测试全绿）与 `py/verify/`。
+验证见 `py/tests/`（75 个测试全绿）与 `py/verify/`。
 
 **手写参考内核**（`asm/kernels/`，golden 对拍基准）：
 
 - **八棱锥**（`asm/kernels/spin.asm`，v6+）：双轴旋转 + Gouraud 填充，底面平绿
 - **16 个小立方体**（`asm/kernels/cube.asm`）：4×4 网格、每格 1 个小方块（4 大区域，每区 4 个），
   各自单色、随帧旋转——同一管线的第二实例
+- **16 个透视立方体**（`asm/kernels/cube_persp.asm`）：同一管线换**透视投影**（`proj.persp` 契约，
+  d=128），4 排纵深（tz=288/224/160/96）远→近排列，近排屏幕更大、位置更低
 - **较早的教学/验证内核**：`tetra.asm`（最小四面体）、`tri.asm`（单三角形 Gouraud）、`tri_flat.asm`（平直着色最小样例）
 
 所有内核都跑在同一个显示管线上：**软件光栅化 → 0x8000..0xFFFF 显存 → REFRESH 信号 → Win32 GDI 窗口**。
@@ -42,11 +44,10 @@ render3d/
 │   ├── components/        # 管线部件：fb raster solid draw proj lut frame zbuffer
 │   ├── sim3d.py           # ISA 模拟器
 │   ├── _workdir.py        # 测试用仓库内工作目录
-│   ├── tests/             # 单元 + golden 测试（73 个）
-│   └── verify/            # 参考模型验证脚本（verify_full / verify_cubes / edge_check）
+│   ├── tests/             # 单元 + golden 测试（75 个）
+│   └── verify/            # 参考模型验证脚本（verify_full / verify_cubes / verify_cube_persp / edge_check）
 ├── asm/
-│   ├── kernels/           # 手写参考内核（golden 对拍基准）
-│   └── generated/         # pygen 生成的实际管线内核
+│   └── kernels/           # 手写参考内核（golden 对拍基准）
 └── README.md
 ```
 
@@ -59,6 +60,7 @@ render3d/
 cd assembler
 cargo run --release -- ../render3d/asm/kernels/spin.asm     ../render3d/asm/kernels/spin.hex      # 八棱锥
 cargo run --release -- ../render3d/asm/kernels/cube.asm      ../render3d/asm/kernels/cube.hex      # 16 立方体
+cargo run --release -- ../render3d/asm/kernels/cube_persp.asm ../render3d/asm/kernels/cube_persp.hex # 透视立方体
 cargo run --release -- ../render3d/asm/kernels/tetra.asm     ../render3d/asm/kernels/tetra.hex     # 四面体（早期教学内核，tid0 分歧写法，未修）
 cargo run --release -- ../render3d/asm/kernels/tri.asm       ../render3d/asm/kernels/tri.hex       # 单三角形 Gouraud
 cargo run --release -- ../render3d/asm/kernels/tri_flat.asm  ../render3d/asm/kernels/tri_flat.hex  # 平直着色最小样例
@@ -66,6 +68,7 @@ cargo run --release -- ../render3d/asm/kernels/tri_flat.asm  ../render3d/asm/ker
 # 2) 运行（回到仓库根目录；Win32 窗口模式，关窗即退出）
 cargo run --release -- run render3d/asm/kernels/spin.hex
 cargo run --release -- run render3d/asm/kernels/cube.hex
+cargo run --release -- run render3d/asm/kernels/cube_persp.hex
 cargo run --release -- run render3d/asm/kernels/tetra.hex
 cargo run --release -- run render3d/asm/kernels/tri.hex
 cargo run --release -- run render3d/asm/kernels/tri_flat.hex
@@ -112,6 +115,12 @@ cargo run --release -- run render3d/asm/kernels/tri_flat.hex
 
 **立方体平移**：cube.asm 在 fp16 域把 `(tx, ty)` 加进旋转结果之后再 `f2i`，`OFFTAB` 里 16 个 `(tx,ty)`（fp16，世界坐标、屏幕 y 向上为正）。
 
+**透视投影（cube_persp.asm）**：旋转后在 fp16 域加入世界坐标 `(tx, ty, tz)` 得 `X/Y/Z`，再按 `proj.persp`
+契约投影：`invZ = HRECIP(Z)`、`sx = OX + f2i(HFMA(X,d,0)·invZ)`、`sy = OY − f2i(HFMA(Y,d,0)·invZ)`，焦距
+`d = 128.0`（fp16 常量 22528）；画家排序深度仍为 `f2i(Z)+64`。`OFFTAB` 每 cube 3 半字 `(tx,ty,tz)`，4 排纵深
+tz=288/224/160/96 远→近排列（近排屏幕更大、更靠下）。全 4096 旋转姿态实测 Z∈[80,304]、sx∈[44,212]、
+sy∈[45,124]，恒正无越界环绕。
+
 ## 5. 光栅化（每面）
 
 顶点按 y 升序重排为 A(yA)/B(yB)/C(yC)（yA ≤ yB ≤ yC）：
@@ -153,8 +162,10 @@ python assembler/compiler/py/assembler.py render3d/asm/kernels/cube.asm render3d
 cd render3d/py/verify
 python verify_full.py 0 1 2 ...     # spin：sim vs Python 参考模型，逐像素对比，差异=0
 python verify_cubes.py 0 1 2 9 63   # cube：同上
+python verify_cube_persp.py 0 7 ... # cube_persp：同上（现场汇编并自动解析 FRAME 地址，无硬编码）
 # 注：verify_cubes.py 内 FRAME 的绝对地址写死（当前 0x031D）；改动 cube.asm 代码使 FRAME 偏移后需用汇编器输出的
 # 符号表更新该常量，否则会往错误地址写初值、得到看似不一致的帧
+# verify_cube_persp.py 每次运行现场汇编 cube_persp.asm 并从汇编器标签表解析 FRAME 地址，不存在过期 .hex/地址漂移问题
 ```
 
 输出如 `frame0=0 帧号=1 指令=853821 参考像素=8096 模拟器非零=8096 差异=0`，结尾 `PASS`。
@@ -162,7 +173,7 @@ python verify_cubes.py 0 1 2 9 63   # cube：同上
 
 Rust 版汇编器与 Python 版逐字节一致（见 `assembler/README.md`）；`.hex` 不入库（`.gitignore`）。
 
-**单元 + golden 测试**（仓库根目录运行，73 个全绿）：
+**单元 + golden 测试**（仓库根目录运行，75 个全绿）：
 
 ```bash
 python -m unittest discover -s render3d/py/tests -t .
@@ -173,7 +184,7 @@ python -m unittest discover -s render3d/py/tests -t .
 - **Gouraud 不支持 Z 缓冲**：像素循环峰值活跃 12 个寄存器 + Z 测试临时量超过 16 个物理寄存器，
   pygen spill 对循环携带值不收敛（已知局限）——`gouraud_triangle` 显式拒绝 `depth` 参数
 - **Z 缓冲为 4bit（16 级深度）**：数值越大越近；深度精度有限，深度差超过 16 级的相交多边形仍可能错画
-- **手写参考内核未升级**：`asm/kernels/*.asm` 仍是画家算法版本（裁剪/剔除/Z 缓冲只在 pygen 组件侧实现）
+- **手写参考内核未升级**：`asm/kernels/*.asm` 仍是画家算法版本（含 cube_persp 透视版；裁剪/剔除/Z 缓冲只在 pygen 组件侧实现）
 - **fp16 精度**：行内插值用 HFMA 链，极端长边会有 1–2 ulp 偏差；`f2i` 取 RNE
 - **性能**：模拟器每帧约 0.85–1.2M 条指令，跑慢；真机上才是实时的
 - 只写了所需指令子集的汇编器（见 `assembler/README.md`）

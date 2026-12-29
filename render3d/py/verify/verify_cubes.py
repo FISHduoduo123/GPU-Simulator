@@ -126,7 +126,8 @@ def check(frame0):
         return False
     M = sim.M
     sim_fb = collect_sim_fb(sim)
-    ref_fb = render_ref(frame0)
+    # kernel 在渲染前执行 frame++，实际渲染帧 = (frame0+1)&0xFFFF（与 docstring 一致）
+    ref_fb = render_ref((frame0 + 1) & 0xFFFF)
     diff, first = diff_fbs(sim_fb, ref_fb)
     print("frame0=%d  帧号=%d  指令=%d  参考像素=%d  模拟器非零=%d  差异=%d%s" % (
         frame0, (frame0 + 1) & 0xFFFF, n, len(ref_fb), len(sim_fb), diff,
