@@ -393,7 +393,7 @@ fn main() -> ExitCode {
 fn print_help() {
     println!(
         "GPU 模拟器命令行\n\n\
-         用法：\n  gpu run <程序文件> [最大周期] [--cfg-base HEX] [--trace] [--fps N] [--max-cycles N]\n  gpu step <程序文件> [周期数] [--cfg-base HEX]\n\n         --trace：run 模式逐周期打印整机三表；默认安静，run 结束时仅打印摘要行。\n         --fps N：窗口按 N 帧/秒播放（0 = 不限速，默认 15）。每次 REFRESH 上屏后休眠 1000/N 毫秒。\n         --max-cycles N：最大周期数（0 = 无限；缺省无限运行，直到 done / 关窗退出）；位置参数 [最大周期] 与本选项二选一。\n\n\
+         用法：\n  gpu run <程序文件> [最大周期] [--cfg-base HEX] [--trace] [--fps N] [--max-cycles N] [--dump-fb 文件|-]\n  gpu step <程序文件> [周期数] [--cfg-base HEX]\n\n         --trace：run 模式逐周期打印整机三表；默认安静，run 结束时仅打印摘要行。\n         --fps N：窗口按 N 帧/秒播放（0 = 不限速，默认 15）。每次 REFRESH 上屏后休眠 1000/N 毫秒。\n         --max-cycles N：最大周期数（0 = 无限；缺省无限运行，直到 done / 关窗退出）；位置参数 [最大周期] 与本选项二选一。\n         --dump-fb <文件|->：无头模式（不开显示窗），运行到 done / 首次 REFRESH / 最大周期，把帧缓冲按显存地址序写成 .hex 镜像（- 表示 stdout）。\n\n\
          非交互环境（stdin 非 TTY / 管道 / 重定向）下不再阻塞：读一行有则用之，否则默认 1；\n\
          也可用 --cfg-base <HEX>（或 --cfg-base=<HEX>）直接指定，完全跳过询问。\n\
          run/step 都是整机运行（调度器 + 4 warp + 全局内存 + SYNC）。启动时先载入程序镜像，\n\
@@ -440,6 +440,7 @@ fn run_device(args: &[String], step_mode: bool) -> ExitCode {
     let mut trace = false;
     let mut fps: u32 = 15; // 默认 15 FPS；0 = 不节流
     let mut max_cycles_arg: Option<u64> = None;
+    let mut dump_fb_arg: Option<String> = None;
     let mut pos: Vec<&String> = Vec::with_capacity(args.len());
     let mut i = 0;
     while i < args.len() {
@@ -491,6 +492,16 @@ fn run_device(args: &[String], step_mode: bool) -> ExitCode {
         } else if a == "--trace" {
             trace = true;
             i += 1;
+        } else if a == "--dump-fb" {
+            let Some(v) = args.get(i + 1) else {
+                eprintln!("--dump-fb 需要一个输出文件参数（- 表示 stdout）");
+                return ExitCode::FAILURE;
+            };
+            dump_fb_arg = Some(v.clone());
+            i += 2;
+        } else if let Some(v) = a.strip_prefix("--dump-fb=") {
+            dump_fb_arg = Some(v.to_string());
+            i += 1;
         } else {
             pos.push(a);
             i += 1;
@@ -537,16 +548,25 @@ fn run_device(args: &[String], step_mode: bool) -> ExitCode {
     };
     let mut g = Gpu::with_memory(mem, cfg_base);
     let cycle_limit = if maxcycles == u64::MAX { "不限".to_string() } else { maxcycles.to_string() };
-    println!("== GPU 设备：{}，kernel 表基址=0x{:04X}，最大 {} 周期 ==", desc, cfg_base, cycle_limit);
+    let headless = dump_fb_arg.is_some();
+    if headless {
+        // 无头导出：状态行走 stderr，stdout 留给 --dump-fb -
+        eprintln!("== GPU 设备：{}，kernel 表基址=0x{:04X}，最大 {} 周期 ==", desc, cfg_base, cycle_limit);
+    } else {
+        println!("== GPU 设备：{}，kernel 表基址=0x{:04X}，最大 {} 周期 ==", desc, cfg_base, cycle_limit);
+    }
 
     // 显存显示屏：仅 run 模式开窗（step 保持终端单步体验）；关窗 = 退出进程
-    let mut display = if step_mode {
+    let mut display = if step_mode || headless {
         None
     } else {
         win32_display::DisplayWindow::open()
     };
     if let Some(d) = display.as_mut() {
         let _ = d.pump_and_present(&mut g.display); // 初始帧（黑屏）
+    }
+    if headless {
+        let _ = g.display.take_dirty(); // 取走 Framebuffer::new() 的初始 dirty（上电黑屏）
     }
 
     let mut window_closed = false;
@@ -576,12 +596,17 @@ fn run_device(args: &[String], step_mode: bool) -> ExitCode {
                 }
             }
         }
+        if headless && g.display.is_dirty() {
+            break; // 首次 REFRESH（帧缓冲被刷新）→ 停，捕获第一帧
+        }
         if out.done {
-            println!("[done] 已在周期 {} 完成", out.cycle);
+            if headless { eprintln!("[done] 已在周期 {} 完成", out.cycle); }
+            else { println!("[done] 已在周期 {} 完成", out.cycle); }
             break;
         }
         if out.cycle >= maxcycles {
-            println!("[达到最大周期 {}，停止]", maxcycles);
+            if headless { eprintln!("[达到最大周期 {}，停止]", maxcycles); }
+            else { println!("[达到最大周期 {}，停止]", maxcycles); }
             break;
         }
         if step_mode && !wait_next_step(&g.mem) {
@@ -591,6 +616,18 @@ fn run_device(args: &[String], step_mode: bool) -> ExitCode {
         out = g.step(false);
         if trace || step_mode {
             print_gpu(&g, &out);
+        }
+    }
+    // 无头导出：把帧缓冲按显存 addr 序写成 .hex 镜像（- 表示 stdout）
+    if let Some(dst) = dump_fb_arg.as_deref() {
+        let text = dump_framebuffer_hex(&g.display);
+        if dst == "-" {
+            print!("{}", text);
+        } else {
+            match std::fs::write(dst, text) {
+                Ok(_) => eprintln!("[dump-fb] 已写出 {}", dst),
+                Err(e) => { eprintln!("写出 {} 失败：{e}", dst); return ExitCode::FAILURE; }
+            }
         }
     }
     // 模拟结束但窗口还开着：保留最后画面，终端按回车退出（关窗同样退出）
@@ -615,6 +652,27 @@ fn run_device(args: &[String], step_mode: bool) -> ExitCode {
         }
     }
     ExitCode::SUCCESS
+}
+
+/// 把帧缓冲按显存 addr 序导出为 `.hex` 镜像格式（addr 0x8000..=0xFFFF，每行 8 个半字）。
+///
+/// 显存地址是列优先的（`addr = 0x8000 | (x<<7) | y`，x=addr[14:7]、y=addr[6:0]），
+/// 帧缓冲 `px` 是行主序 `y*FB_W + x`，这里按 addr 序逐点取 `get(x,y)`，与 `sim3d`
+/// 收集的 `M[0x8000:0x10000]` 逐半字可比（REFRESH 的转置是双射）。
+fn dump_framebuffer_hex(fb: &Framebuffer) -> String {
+    let mut s = String::new();
+    let mut addr: u32 = 0x8000;
+    while addr < 0x10000 {
+        s.push_str(&format!("{:04X}:", addr));
+        for _ in 0..8 {
+            let x = ((addr >> 7) & 0xFF) as usize;
+            let y = (addr & 0x7F) as usize;
+            s.push_str(&format!(" {:04X}", fb.get(x, y)));
+            addr += 1;
+        }
+        s.push('\n');
+    }
+    s
 }
 
 /// 解析 `.hex` 内存镜像：每行 `ADDR: w0 w1 …`（地址与字均为十六进制半字）。
@@ -992,4 +1050,3 @@ pub fn asm(line: &str) -> Option<u32> {
         _ => None,
     }
 }
-

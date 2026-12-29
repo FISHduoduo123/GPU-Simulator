@@ -161,7 +161,9 @@ def step():
             elif func == 3:
                 out = f16(1.0) / a if a != 0 else f16(np.inf)
             elif func == 4:
-                out = f16(a * b + c)
+                # 规范 §3.2（docs/core/fpu_spec.md）：内部以 f32 中间量单次舍入，避免二次舍入
+                # 与 Rust src/fpu.rs 的 f32_to_half(af * bf + cf) 逐位一致
+                out = f16(np.float32(a) * np.float32(b) + np.float32(c))
             elif func == 5:
                 out = f16(max(a, b))
             elif func == 6:

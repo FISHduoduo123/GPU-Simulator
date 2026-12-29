@@ -157,3 +157,10 @@
   - 10 个角度帧全部 0 差异；测试套件 75 个全绿。
 - 2026-12-29：**收尾清理（待解决清单 E 项）**——删除孤儿 `render3d/asm/generated/spin_gen.asm`（生成器示例已删、无引用；`generated/` 目录随之移除）；删除过期打包产物 `dist/pipeline_studio{,.zip}`（引用已删除的旧内核路径，源 `tools/pipeline_studio/` 不存在、无法再生）；r15 栈基址警告已在 `assembler/README.md` 有正式条目（LDR→r15 告警不报错，PUSH/POP 前勿用 r15 读内存）。
 - 2026-12-29：**渲染管线阶段可选性**——新增 `render3d/py/components/pipeline.py`：`pipeline.frame(k, tid, *, clear/rearm/tick/project/sort/cull/raster/refresh)` 编译期阶段开关，缺省等于完整管线（与显式组装逐字节一致）；从 `solid.painter_loop` 提取 `solid.paint_faces`（行为不变重构）。新增 `test_pipeline.py`（缺省一致性 / 各开关行为 / 依赖校验 / 指令数单调，12 例）。测试 87 个全绿。
+- 2026-12-29：**渲染管线包 + 真机等价性验证**——
+  - `gpu run` 新增 `--dump-fb <文件|->`：无头模式（不开窗），运行到 done / 首次 REFRESH / max-cycles，把帧缓冲按显存地址序写成 .hex 镜像（状态行走 stderr，stdout 留给 `-`）。
+  - 修复 sim3d 与参考模型 `fma` 助手的 HFMA 双次舍入（`f16(f16(a*b)+c)` → `f16(f32(a)*f32(b)+f32(c))`），与 Rust `fpu.rs` 的 f32 中间量单次舍入逐位对齐（规范 `docs/core/fpu_spec.md` §3.2）；此前差异会让 25 个像素色道偏 ±1 LSB。
+  - 新增 `render3d/py/verify/verify_hw.py`（sim3d ↔ Rust 真机逐半字对拍，4 向量：default / cull=True / raster=False / refresh=False，全 0 差异）与 `render3d/py/tests/test_hw_equivalence.py`（Rust 缺失则 skip）。
+  - 新增 `render3d/py/package/build_package.py`：组装 → 强制对拍 → 打包 `dist/pipeline/<name>/{<name>.hex, manifest.json, SHA256SUMS}`（manifest 钉死 ISA/镜像布局/显示协议契约 + 实测金标 nonzero_pixels/instructions）。
+  - 新增 `render3d/py/tests/test_package.py`（5 例：产物齐全 / manifest 字段 / SHA256 校验 / 真机可加载）。
+  - 新增 `docs/packaging.md`（包格式与真机加载约定）；render3d/README 增补「真机等价性验证与管线包」。测试 94 个全绿。

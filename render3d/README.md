@@ -29,7 +29,7 @@
 缺省值等于完整管线（清屏→重臂→帧计数→投影→排序→逐面填充→刷新），与显式组装逐字节一致。
 `sort`/`raster` 依赖 `project`（违反抛 `BuildError`）；`clear=False` 做帧累积、`tick=False` 静态场景、`refresh=False` 离线渲染。
 
-验证见 `py/tests/`（87 个测试全绿）与 `py/verify/`。
+验证见 `py/tests/`（94 个测试全绿）与 `py/verify/`。
 
 **手写参考内核**（`asm/kernels/`，golden 对拍基准）：
 
@@ -51,7 +51,7 @@ render3d/
 │   ├── components/        # 管线部件：fb raster solid draw proj lut frame zbuffer pipeline
 │   ├── sim3d.py           # ISA 模拟器
 │   ├── _workdir.py        # 测试用仓库内工作目录
-│   ├── tests/             # 单元 + golden 测试（87 个）
+│   ├── tests/             # 单元 + golden 测试（94 个）
 │   └── verify/            # 参考模型验证脚本（verify_full / verify_cubes / verify_cube_persp / edge_check）
 ├── asm/
 │   └── kernels/           # 手写参考内核（golden 对拍基准）
@@ -180,11 +180,28 @@ python verify_cube_persp.py 0 7 ... # cube_persp：同上（现场汇编并自�
 
 Rust 版汇编器与 Python 版逐字节一致（见 `assembler/README.md`）；`.hex` 不入库（`.gitignore`）。
 
-**单元 + golden 测试**（仓库根目录运行，87 个全绿）：
+**单元 + golden 测试**（仓库根目录运行，94 个全绿）：
 
 ```bash
 python -m unittest discover -s render3d/py/tests -t .
 ```
+
+## 8.1 真机等价性验证与管线包
+
+Python 生成的内核除了 sim3d 逐像素对拍，还能在 Rust 真机上验证并打包：
+
+- **`gpu run <prog> --dump-fb <输出文件>`**（无头模式）：不开窗，运行到 done / 首次 REFRESH /
+  最大周期，把帧缓冲按显存地址序写成 `.hex` 镜像（`-` 表示 stdout）。
+  真机帧缓冲与 sim3d 的 `M[0x8000:0x10000]` 逐半字可比。
+- **`render3d/py/verify/verify_hw.py`**：自动对拍（默认八棱锥 + raster=False / cull=True /
+  refresh=False），sim3d ↔ Rust 0 差异；**阶段 1 地基：新增 `--dump-fb` 前 sim3d 的 HFMA 舍入
+  需与 Rust（f32 单次舍入）对齐**——已按规范 `fpu_spec.md` §3.2 修正（fma 助手与 sim3d 的
+  HFMA 均用 f32 中间量单次舍入）。
+- **`render3d/py/package/build_package.py`**：组装 → 对拍 → 打包产物
+  `dist/pipeline/<name>/{<name>.hex, manifest.json, SHA256SUMS}`。打包前强制先过对拍。
+- **`render3d/py/tests/test_hw_equivalence.py` / `test_package.py`**：进 CI 的等价性与产物完整性。
+
+完整包格式规范见 `../docs/packaging.md`。
 
 ## 9. 已知限制
 

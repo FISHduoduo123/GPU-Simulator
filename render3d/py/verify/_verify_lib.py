@@ -19,7 +19,8 @@ def f2i(x):
 
 
 def fma(a, b, c):
-    return f16(f16(a) * f16(b) + f16(c))
+    # 规范 §3.2：f32 中间量单次舍入（与 Rust 逐位一致）
+    return f16(np.float32(f16(a)) * np.float32(f16(b)) + np.float32(f16(c)))
 
 
 def hrec(x):
