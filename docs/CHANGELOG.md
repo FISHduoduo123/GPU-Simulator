@@ -156,3 +156,4 @@
   - 新增 `render3d/py/verify/verify_cube_persp.py`（fp16 参考模型；每次运行现场汇编并从汇编器标签表解析 FRAME 地址，无硬编码地址/过期 .hex 问题）与 `render3d/py/tests/test_cube_persp.py`（frame0=0/7 逐像素 0 差异）。
   - 10 个角度帧全部 0 差异；测试套件 75 个全绿。
 - 2026-12-29：**收尾清理（待解决清单 E 项）**——删除孤儿 `render3d/asm/generated/spin_gen.asm`（生成器示例已删、无引用；`generated/` 目录随之移除）；删除过期打包产物 `dist/pipeline_studio{,.zip}`（引用已删除的旧内核路径，源 `tools/pipeline_studio/` 不存在、无法再生）；r15 栈基址警告已在 `assembler/README.md` 有正式条目（LDR→r15 告警不报错，PUSH/POP 前勿用 r15 读内存）。
+- 2026-12-29：**渲染管线阶段可选性**——新增 `render3d/py/components/pipeline.py`：`pipeline.frame(k, tid, *, clear/rearm/tick/project/sort/cull/raster/refresh)` 编译期阶段开关，缺省等于完整管线（与显式组装逐字节一致）；从 `solid.painter_loop` 提取 `solid.paint_faces`（行为不变重构）。新增 `test_pipeline.py`（缺省一致性 / 各开关行为 / 依赖校验 / 指令数单调，12 例）。测试 87 个全绿。

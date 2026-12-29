@@ -423,20 +423,14 @@ def draw_face(k, f, base):
 
 
 # ---------------------------------------------------------------------- 完整画家循环
-def painter_loop(k, frame, cull=False):
-    """清屏后：帧自增 → 投影 → 排序 → 逐面填充（画家顺序远→近）→ SYNC → REFRESH → DONE。
+def paint_faces(k, cull=False):
+    """按 SRC 顺序逐面填充（画家顺序远→近），每面结束一次 SYNC。
 
     ``cull=True`` 时开启背面剔除：逐面先算屏幕有符号面积，背面（朝向背离观察者）的面
     跳过填充与其 SYNC。凸体上剔除背面不改变可见画面（背面本就被正面遮挡），但能显著
     减少填充指令。朝向判断依赖投影后的屏幕坐标，所有 warp 冗余计算结果一致，故剔除
     决策在 warp 间统一，SYNC 仍按相同程序序被全体 warp 经过。
     """
-    from . import fb, frame as _frame
-
-    # 投影 + 排序（ frame 为 frame_tick 返回的自增帧号；hand 等效于 LDR FRAME 后的帧号）
-    project_all(k, frame)
-    painter_sort(k)
-
     # 面计数放在 SCR[60]（对齐手写 spin.asm FACE_LOOP）：避免循环携带 k / 14 两个 vreg，
     # 把寄存器压力压进 r0-r15 的 16 个名额。
     _scr_st(k, k.const(0), 60)
@@ -461,3 +455,13 @@ def painter_loop(k, frame, cull=False):
     _scr_st(k, kk2 + k.const(1), 60)
     k.bra(loop_top)
     k.label(loop_end)
+
+
+def painter_loop(k, frame, cull=False):
+    """清屏后：帧自增 → 投影 → 排序 → 逐面填充（画家顺序远→近）→ SYNC → REFRESH → DONE。
+
+    等价于 project_all + painter_sort + paint_faces 的顺序调用（保持向后兼容）。
+    """
+    project_all(k, frame)
+    painter_sort(k)
+    paint_faces(k, cull)

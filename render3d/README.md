@@ -20,9 +20,16 @@
 | `raster.textured_triangle` | 纹理映射三角形，可选 `depth` 走 Z 缓冲 |
 | `zbuffer` | 4bit 深度 Z 缓冲（alloc/clear/write，8192 半字装下 256×128 像素） |
 | `draw.line` / `lut` / `frame` / `fb` / `solid` | Bresenham 线框 / 旋转 LUT / 帧循环 / 显存控制 / 八棱锥实体 |
+| `pipeline.frame` | 阶段可选的整帧组装（clear/rearm/tick/project/sort/cull/raster/refresh 编译期开关） |
 
 所有光栅化组件内置屏幕裁剪（v0.5）；`solid.painter_loop(cull=True)` 内置背面剔除。
-验证见 `py/tests/`（75 个测试全绿）与 `py/verify/`。
+
+**阶段可选性（`pipeline.frame`）**：组装一帧渲染管线时可按编译期开关选择阶段——
+`pipeline.frame(k, tid, *, clear=True, rearm=True, tick=True, project=True, sort=True, cull=False, raster=True, refresh=True)`。
+缺省值等于完整管线（清屏→重臂→帧计数→投影→排序→逐面填充→刷新），与显式组装逐字节一致。
+`sort`/`raster` 依赖 `project`（违反抛 `BuildError`）；`clear=False` 做帧累积、`tick=False` 静态场景、`refresh=False` 离线渲染。
+
+验证见 `py/tests/`（87 个测试全绿）与 `py/verify/`。
 
 **手写参考内核**（`asm/kernels/`，golden 对拍基准）：
 
@@ -41,10 +48,10 @@
 ```
 render3d/
 ├── py/                    # Python 侧（pygen 组件驱动的通用管线）
-│   ├── components/        # 管线部件：fb raster solid draw proj lut frame zbuffer
+│   ├── components/        # 管线部件：fb raster solid draw proj lut frame zbuffer pipeline
 │   ├── sim3d.py           # ISA 模拟器
 │   ├── _workdir.py        # 测试用仓库内工作目录
-│   ├── tests/             # 单元 + golden 测试（75 个）
+│   ├── tests/             # 单元 + golden 测试（87 个）
 │   └── verify/            # 参考模型验证脚本（verify_full / verify_cubes / verify_cube_persp / edge_check）
 ├── asm/
 │   └── kernels/           # 手写参考内核（golden 对拍基准）
@@ -173,7 +180,7 @@ python verify_cube_persp.py 0 7 ... # cube_persp：同上（现场汇编并自�
 
 Rust 版汇编器与 Python 版逐字节一致（见 `assembler/README.md`）；`.hex` 不入库（`.gitignore`）。
 
-**单元 + golden 测试**（仓库根目录运行，75 个全绿）：
+**单元 + golden 测试**（仓库根目录运行，87 个全绿）：
 
 ```bash
 python -m unittest discover -s render3d/py/tests -t .
