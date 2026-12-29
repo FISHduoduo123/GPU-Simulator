@@ -1,0 +1,156 @@
+"""动态几何内核（dynamic_geo）验收测试。
+
+- ① 可组装并汇编成 .hex（cfg_base=0x0001；命令区 CMD_HDR @0x1000、CMD_VTX @0x1010）
+- ② gpu-run 跑通帧缓冲非空（--dump-fb 命令区烤入几何）
+- ③ 帧缓冲与金标一致（sim3d / Rust / Python 参考模型三方 0 差异）
+- ④ 连续 N 帧稳定（同几何 N 次运行一致；不同几何逐帧与各自参考模型一致）
+"""
+import os
+import sys
+import unittest
+
+PY = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+RENDER3D = os.path.abspath(os.path.join(PY, ".."))
+REPO = os.path.abspath(os.path.join(RENDER3D, ".."))
+ASSEMBLER = os.path.join(REPO, "assembler")
+VERIFY = os.path.join(PY, "verify")
+sys.path.insert(0, ASSEMBLER)
+sys.path.insert(0, PY)
+sys.path.insert(0, RENDER3D)
+sys.path.insert(0, VERIFY)
+
+import sim3d  # noqa: E402
+from _verify_lib import collect_sim_fb, diff_fbs, run_frame  # noqa: E402
+import components.dynamic_geo as dg  # noqa: E402
+from components import solid  # noqa: E402
+import verify_dyngeo as vd  # noqa: E402
+
+WORK = os.path.join(REPO, "work", "dyngeo")
+
+
+def _octa(frame_idx):
+    """八棱锥（CPU 投影 + 面表），frame_idx ∈ {0,1,2} 三帧不同姿态。"""
+    verts = vd.project_spin(frame_idx, solid.VERTICES)
+    faces = vd.spin_faces()
+    return verts, faces
+
+
+def _assemble(name, verts, faces):
+    os.makedirs(WORK, exist_ok=True)
+    return vd.build_and_assemble(name, verts, faces, WORK)
+
+
+class TestDynamicGeo(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.exe = vd.find_exe()
+        if cls.exe is None:
+            raise unittest.SkipTest("未找到 gpu.exe（cargo build --release 后重试）")
+        cls.verts1, cls.faces1 = _octa(1)
+        cls.hex1, cls.fa1 = _assemble("dyngeo_test", cls.verts1, cls.faces1)
+
+    # ---- ① 可组装并汇编成 .hex ----
+    def test_assemble_and_layout(self):
+        """.hex 汇编成功；命令区地址 = spec（CMD_HDR@0x1000、CMD_VTX@0x1010）。"""
+        import subprocess
+        r = subprocess.run([sys.executable, vd.ASSEMBLER_PY,
+                            os.path.join(WORK, "dyngeo_test.asm"),
+                            os.path.join(WORK, "dyngeo_test.hex")],
+                           capture_output=True, text=True, encoding="utf-8", errors="replace",
+                           cwd=vd.ASSEMBLER_CWD)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        m = {ln.split("|")[1].strip(): ln.split("|")[2].strip()
+             for ln in r.stdout.splitlines() if "|" in ln}
+        self.assertIn("CMD_HDR", m)
+        self.assertEqual(int(m["CMD_HDR"], 16), dg.CMD_HDR_OFF)   # 0x1000
+        self.assertEqual(int(m["CMD_VTX"], 16), dg.CMD_VTX_OFF)   # 0x1010
+        n = len(self.verts1)
+        self.assertEqual(int(m["CMD_FACE"], 16), dg.CMD_VTX_OFF + 4 * n)  # 紧凑布局
+
+    # ---- ② gpu-run 帧缓冲非空 ----
+    def test_gpu_run_nonempty(self):
+        rust = vd.run_rust_dump(self.exe, self.hex1, os.path.join(WORK, "t2.fb"))
+        nz = sum(1 for v in rust.values() if v)
+        self.assertGreater(nz, 1000, "真机帧缓冲不应为空（got %d）" % nz)
+
+    # ---- ③ 帧缓冲与金标一致 ----
+    def test_golden_three_way(self):
+        """sim3d / Rust / Python 参考模型三方逐半字 0 差异。"""
+        sim_fb, n = self._run_sim(self.hex1, self.fa1)
+        rust = vd.run_rust_dump(self.exe, self.hex1, os.path.join(WORK, "t3.fb"))
+        ref = vd.render_ref(self.verts1, self.faces1)
+        nz = sum(1 for v in ref.values() if v)
+        self.assertGreater(nz, 1000)
+        d_sim_ref, first1 = diff_fbs(sim_fb, ref)
+        d_rust_ref, first2 = diff_fbs(rust, ref)
+        d_sim_rust, _ = diff_fbs(sim_fb, rust)
+        self.assertEqual(d_sim_ref, 0, "sim3d vs 参考模型：%r" % first1[:5])
+        self.assertEqual(d_rust_ref, 0, "Rust vs 参考模型：%r" % first2[:5])
+        self.assertEqual(d_sim_rust, 0, "sim3d vs Rust")
+        return n, nz
+
+    # ---- ④ 连续 N 帧稳定 ----
+    def test_frames_stable(self):
+        """同几何连续 3 次运行帧缓冲一致；不同姿态逐帧与各自参考模型一致。"""
+        # 1) 同几何 3 次 → 一致
+        fbs = [self._run_sim_fb(self.hex1, self.fa1) for _ in range(3)]
+        self.assertEqual(fbs[0], fbs[1])
+        self.assertEqual(fbs[1], fbs[2])
+        # 2) 不同姿态（frame 0/1/2）逐帧与参考模型一致
+        for fi in (0, 1, 2):
+            verts, faces = _octa(fi)
+            hexf, fa = _assemble("dyngeo_f%d" % fi, verts, faces)
+            sim_fb, _ = self._run_sim(hexf, fa)
+            ref = vd.render_ref(verts, faces)
+            d, first = diff_fbs(sim_fb, ref)
+            self.assertEqual(d, 0, "frame %d 差异：%r" % (fi, first[:5]))
+
+    # ---- 工具 ----
+    def _run_sim(self, hexf, frame_addr):
+        sim, n, err = run_frame(0, hexf, frame_addr)
+        self.assertIsNone(err, err)
+        return collect_sim_fb(sim), n
+
+    def _run_sim_fb(self, hexf, frame_addr):
+        return self._run_sim(hexf, frame_addr)[0]
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
+class TestDynamicGeoPackage(unittest.TestCase):
+    """打包产物：manifest 含命令区几何金标，gpu run 直接加载跑通。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.exe = vd.find_exe()
+        if cls.exe is None:
+            raise unittest.SkipTest("未找到 gpu.exe（cargo build --release 后重试）")
+        _package_dir = os.path.join(PY, "package")
+        if _package_dir not in sys.path:
+            sys.path.insert(0, _package_dir)
+        from build_package import build_package
+        cls.dist = os.path.join(REPO, "work", "unit", "dyngeo_pkg")
+        cls.ok, cls.msg, cls.pkg = build_package(
+            "pkg_dyn", {}, dist_root=cls.dist, exe=cls.exe, force=True, dynamic=True)
+
+    def test_build_ok(self):
+        self.assertTrue(self.ok, self.msg)
+
+    def test_manifest_has_command_region_golden(self):
+        import json
+        m = json.load(open(os.path.join(self.pkg, "manifest.json"), encoding="utf-8"))
+        self.assertEqual(m["generated_by"], "pygen v0.7 + components/dynamic_geo")
+        self.assertEqual(m["expected"]["n_verts"], 9)
+        self.assertEqual(m["expected"]["n_faces"], 14)
+        self.assertGreater(m["expected"]["nonzero_pixels"], 0)
+        self.assertGreater(m["expected"]["instructions"], 0)
+
+    def test_hex_loads_on_rust(self):
+        import json
+        hexp = os.path.join(self.pkg, "pkg_dyn.hex")
+        rust = vd.run_rust_dump(self.exe, hexp, os.path.join(WORK, "pkg_dyn.fb"))
+        m = json.load(open(os.path.join(self.pkg, "manifest.json"), encoding="utf-8"))
+        self.assertEqual(sum(1 for v in rust.values() if v),
+                         m["expected"]["nonzero_pixels"])

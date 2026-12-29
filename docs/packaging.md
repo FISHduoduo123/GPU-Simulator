@@ -66,6 +66,22 @@ sha256sum dist/pipeline/spin_octa/spin_octa.hex   # 对照 SHA256SUMS
 | 控制端口 | `0x0000`：bit0=REFRESH（上升沿）、bit1=CLEAR（上升沿） | `docs/display_spec.md` §4 |
 | FPU 舍入 | HFMA 等按 f32 中间量单次舍入（RNE） | `docs/core/fpu_spec.md` §3.2 |
 
+## 5.1 动态几何包（命令区）
+
+`build_package.py --dynamic` 打包动态几何变体（`components/dynamic_geo.py`）：几何放「命令区」，
+CPU 每帧可改写。命令区布局（小端半字）：
+
+| 偏移 | 字段 |
+|---|---|
+| 0x1000 | CMD_HDR：magic=0x444F（"Do"）、version、n_verts、n_faces、reserved×12（共 16 半字） |
+| 0x1010 | CMD_VTX：x,y,z,color 共 4 半字/顶点（x,y,z 为屏幕空间 int16，CPU 侧已完成投影，color 为 RGB565） |
+| 0x1010+4n | CMD_FACE：i0,i1,i2,flags 共 4 半字/面（顶点索引引用顶点表；flags bit0 = 双面，当前内核不剔除） |
+
+内核读取：读命令头 → 拷贝顶点 → VSCR（与 solid 布局一致）→ 转写面表 → FACETAB（4*索引）→
+painter_sort（按面数 m）→ 逐面填充（全顶点色 Gouraud，无 f>=8 平绿分支）。编译期把当帧几何
+烤入 .hex（gpu run 单镜像即出真实画面）；运行时 CPU 改写命令区可逐帧换几何。
+manifest 的 `expected` 追加 `n_verts` / `n_faces`（命令区几何金标）。
+
 ## 6. 打包与验证流程
 
 ```bash

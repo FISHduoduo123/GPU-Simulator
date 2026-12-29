@@ -2,13 +2,14 @@
 
 打包流程（强制）：
   1. 组装内核（默认 = pipeline.frame 缺省八棱锥；可传阶段开关组合）→ 汇编 → .hex
+     （动态几何变体：--dynamic，内核从命令区读几何，烤入真实帧几何）
   2. **强制先过真机等价性对拍**（默认向量）——不通过则拒绝打包
   3. 实测统计（非零像素数、指令数）→ 填入 manifest 的 expected 金标
   4. 计算 .hex 的 SHA256 → SHA256SUMS（.hex 外的 manifest/SHA256SUMS 不被自检）
   5. 写入 dist/pipeline/<name>/{<name>.hex, manifest.json, SHA256SUMS}
 
 用法:
-  python build_package.py [name] [--clear] [--no-refresh] [--no-raster] [--cull]
+  python build_package.py [name] [--clear] [--no-refresh] [--no-raster] [--cull] [--dynamic]
 
   缺省 name=spin_octa，产物写 dist/pipeline/spin_octa/。
 """
@@ -31,10 +32,19 @@ sys.path.insert(0, RENDER3D)
 sys.path.insert(0, VERIFY)
 
 from verify_hw import build_kernel, run_sim3d, run_rust, find_exe  # noqa: E402
+from verify_dyngeo import project_spin, spin_faces, build_and_assemble as dyn_build_assemble  # noqa: E402
+from components import solid as _solid  # noqa: E402
 
 IS_ISA = "gpu-24bit-v1"
 IS_REFRESH = "0x0000 bit0 rising edge"
 DEFAULT_NAME = "spin_octa"
+
+
+def _octa(frame_idx):
+    """动态几何的打包几何：八棱锥（CPU 投影 + 面表）。"""
+    verts = project_spin(frame_idx, _solid.VERTICES)
+    faces = spin_faces()
+    return verts, faces
 
 
 def sha256_file(path):
@@ -45,15 +55,28 @@ def sha256_file(path):
     return h.hexdigest()
 
 
-def build_package(name, opts, dist_root=None, exe=None, force=False):
-    """返回 (ok, msg, pkg_dir)。"""
+def build_package(name, opts, dist_root=None, exe=None, force=False, dynamic=False, frame_idx=1):
+    """返回 (ok, msg, pkg_dir)。
+
+    dynamic=True：用动态几何内核（命令区烤入 _octa(frame_idx) 几何）+ verify_dyngeo 对拍；
+    其余均为静态 pipeline.frame 路径。
+    """
     if dist_root is None:
         dist_root = os.path.join(REPO, "dist", "pipeline")
     exe = exe if exe is not None else find_exe()
 
-    # 1) 组装 + 汇编
-    hexf, frame_addr = build_kernel(name, **opts)
-    src_hex = hexf
+    if dynamic:
+        verts, faces = _octa(frame_idx)
+        hexf, frame_addr = dyn_build_assemble(name, verts, faces, os.path.join(REPO, "work", "pkg", name))
+        src_hex = hexf
+        gen_by = "pygen v0.7 + components/dynamic_geo"
+        verts_used, faces_used = verts, faces
+    else:
+        # 1) 组装 + 汇编
+        hexf, frame_addr = build_kernel(name, **opts)
+        src_hex = hexf
+        gen_by = "pygen v0.7 + components/pipeline.frame"
+        verts_used, faces_used = None, None
 
     # 2) 真机等价性对拍（强制）
     if exe is None:
@@ -80,11 +103,14 @@ def build_package(name, opts, dist_root=None, exe=None, force=False):
         "nonzero_pixels": len(sim_fb),
         "instructions": instr,
     }
+    if dynamic:
+        expected["n_verts"] = len(verts_used)
+        expected["n_faces"] = len(faces_used)
     sha = sha256_file(hex_out)
     manifest = {
         "name": name,
         "version": 1,
-        "generated_by": "pygen v0.7 + components/pipeline.frame",
+        "generated_by": gen_by,
         "isa": IS_ISA,
         "image": {
             "format": "hex-memory-image",
@@ -126,11 +152,14 @@ def main(argv=None):
             opts["raster"] = False
         elif a == "--cull":
             opts["cull"] = True
+        elif a == "--dynamic":
+            opts["_dynamic"] = True
         else:
             print("未知参数：%s" % a)
             return 2
     name = name or DEFAULT_NAME
-    ok, msg, pkg_dir = build_package(name, opts)
+    dynamic = opts.pop("_dynamic", False)
+    ok, msg, pkg_dir = build_package(name, opts, dynamic=dynamic)
     print(msg)
     return 0 if ok else 1
 

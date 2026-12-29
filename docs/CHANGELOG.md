@@ -165,3 +165,18 @@
   - 新增 `render3d/py/tests/test_package.py`（5 例：产物齐全 / manifest 字段 / SHA256 校验 / 真机可加载）。
   - 新增 `docs/packaging.md`（包格式与真机加载约定）；render3d/README 增补「真机等价性验证与管线包」。测试 94 个全绿。
 - 2026-12-29：**根 README 重构**——217 行精简为面向用户的自述（特性/快速上手/命令行/渲染管线/目录/文档）；移除 `--trace` 三表逐列含义到新文档 `docs/cli_output.md`（README 内链接指向它），避免 README 过度技术化。
+- 2026-12-29：**动态几何渲染内核变体（路径 A）**——
+  - 新增 `render3d/py/components/dynamic_geo.py`：几何从命令区（0x1000 起，CPU 每帧写入）读取，
+    命令区布局 CMD_HDR（magic=0x444F/version/n/n，16 半字）→ CMD_VTX（4 半字/顶点，CPU 已投影
+    屏幕空间）→ CMD_FACE（4 半字/面 i0/i1/i2/flags）。内核 `load_geometry` 读命令头 → 拷贝顶点
+    → VSCR → 转写面表 → FACETAB → painter_sort(face_count=m) → paint_faces(all_vertex_color=True)。
+  - solid.py 参数化：`painter_sort`/`paint_faces` 加 `face_count`（vreg/int，动态面数）与
+    `all_vertex_color`（顶点色/平绿）开关，向后兼容（缺省不变）。
+  - 新增 `render3d/py/verify/verify_dyngeo.py`（Python fp16 参考模型：命令区几何 → 画家算法 +
+    顶点色 Gouraud）与 `render3d/py/tests/test_dynamic_geo.py`（4 验收 + 3 打包，7 例）。
+  - `build_package.py` 新增 `--dynamic`：烤入八棱锥当帧几何（9 顶点/14 面），manifest 追加
+    n_verts/n_faces 金标；对拍 sim3d/Rust/参考模型三方 0 差异。
+  - 验收：① .hex 汇编成功（cfg_base=0x0001，CMD_HDR@0x1000、CMD_VTX@0x1010、CMD_FACE@0x1010+4n）；
+    ② gpu run --dump-fb 帧缓冲非空（3916 像素）；③ sim3d/Rust/参考模型三方 0 差异，manifest 记录
+    nonzero=3916/instr=332288/n=9/m=14；④ 同几何 3 次运行一致 + 不同姿态（frame 0/1/2）逐帧 0 差异。
+  - 测试 101 个全绿。

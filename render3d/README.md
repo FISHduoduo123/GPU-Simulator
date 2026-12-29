@@ -24,12 +24,18 @@
 
 所有光栅化组件内置屏幕裁剪（v0.5）；`solid.painter_loop(cull=True)` 内置背面剔除。
 
+**动态几何（`components/dynamic_geo.py`）**：与静态（VT/FACETAB 写死 .DATA）相对，几何数据放
+「命令区」（内存 0x1000 起，CPU 每帧写入），内核从命令区装载几何 → 画家排序 → 逐面填充。
+命令区布局：CMD_HDR（magic=0x444F/version/n_verts/n_faces，16 半字）→ CMD_VTX（4 半字/顶点，
+CPU 侧已完成投影，屏幕空间）→ CMD_FACE（4 半字/面 i0/i1/i2/flags）。编译期把当帧几何烤入 .hex
+（gpu run 单镜像即出真实画面），运行时 CPU 改写命令区可逐帧换几何。
+
 **阶段可选性（`pipeline.frame`）**：组装一帧渲染管线时可按编译期开关选择阶段——
 `pipeline.frame(k, tid, *, clear=True, rearm=True, tick=True, project=True, sort=True, cull=False, raster=True, refresh=True)`。
 缺省值等于完整管线（清屏→重臂→帧计数→投影→排序→逐面填充→刷新），与显式组装逐字节一致。
 `sort`/`raster` 依赖 `project`（违反抛 `BuildError`）；`clear=False` 做帧累积、`tick=False` 静态场景、`refresh=False` 离线渲染。
 
-验证见 `py/tests/`（94 个测试全绿）与 `py/verify/`。
+验证见 `py/tests/`（101 个测试全绿）与 `py/verify/`。
 
 **手写参考内核**（`asm/kernels/`，golden 对拍基准）：
 
@@ -48,10 +54,10 @@
 ```
 render3d/
 ├── py/                    # Python 侧（pygen 组件驱动的通用管线）
-│   ├── components/        # 管线部件：fb raster solid draw proj lut frame zbuffer pipeline
+│   ├── components/        # 管线部件：fb raster solid draw proj lut frame zbuffer pipeline dynamic_geo
 │   ├── sim3d.py           # ISA 模拟器
 │   ├── _workdir.py        # 测试用仓库内工作目录
-│   ├── tests/             # 单元 + golden 测试（94 个）
+│   ├── tests/             # 单元 + golden 测试（101 个）
 │   └── verify/            # 参考模型验证脚本（verify_full / verify_cubes / verify_cube_persp / edge_check）
 ├── asm/
 │   └── kernels/           # 手写参考内核（golden 对拍基准）
@@ -180,7 +186,7 @@ python verify_cube_persp.py 0 7 ... # cube_persp：同上（现场汇编并自�
 
 Rust 版汇编器与 Python 版逐字节一致（见 `assembler/README.md`）；`.hex` 不入库（`.gitignore`）。
 
-**单元 + golden 测试**（仓库根目录运行，94 个全绿）：
+**单元 + golden 测试**（仓库根目录运行，101 个全绿）：
 
 ```bash
 python -m unittest discover -s render3d/py/tests -t .

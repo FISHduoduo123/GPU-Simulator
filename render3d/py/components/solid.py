@@ -43,6 +43,15 @@ N_FACES = 14
 ZERO_F = 0.0
 
 
+def _limit(k, face_count):
+    """面数上限（vreg 或 int）；None = 默认 N_FACES。"""
+    if face_count is None:
+        return k.const(N_FACES)
+    if isinstance(face_count, VReg):
+        return face_count
+    return k.const(face_count)
+
+
 # ---------------------------------------------------------------------- 表/SCR 助手
 def _tab(k, name):
     """全局表基址（LDI d <symbol>），每次现取（短生命周期，不占活跃寄存器）。"""
@@ -150,12 +159,17 @@ def _face_zsum(k, i):
     return z0 + z1 + z2
 
 
-def painter_sort(k):
-    """14 面按 z 之和降序插入排序，结果写入 SCR[16..29]（SRC），z 和写 SCR[0..13]（SZ）。"""
+def painter_sort(k, face_count=None):
+    """按 z 之和降序插入排序，结果写入 SCR[16..15+n]（SRC），z 和写 SCR[0..n-1]（SZ）。
+
+    ``face_count``：面数上限（vreg 或 int，缺省 = N_FACES）。SCR 布局限制：面表区必须落在
+    SA 前 60 半字（面循环 k 占 SCR[60]），故面数上限受限（见 dynamic_geo.MAX_FACES）。
+    """
+    limit = _limit(k, face_count)
     # 1) 每面 z 和 + 初始化 SRC[i]=i
     i = k.new_reg(U16, "i")
     k.set(i, 0)
-    with k.while_(i != k.const(N_FACES)):
+    with k.while_(i != limit):
         _scr_st(k, k.const(0), i)                 # SZ[i] = 0
         _scr_st(k, i, 16 + i)                     # SRC[i] = i（off = 16 + i，vreg）
         s = _face_zsum(k, i)
@@ -164,7 +178,7 @@ def painter_sort(k):
     # 2) 插入排序（降序）
     i = k.new_reg(U16, "i")
     k.set(i, 1)
-    with k.while_(i != k.const(N_FACES)):
+    with k.while_(i != limit):
         keyV = _scr_ld(k, i)
         keyI = _scr_ld(k, 16 + i)
         j = k.new_reg(U16, "j")
@@ -423,8 +437,11 @@ def draw_face(k, f, base):
 
 
 # ---------------------------------------------------------------------- 完整画家循环
-def paint_faces(k, cull=False):
+def paint_faces(k, cull=False, face_count=None, all_vertex_color=False):
     """按 SRC 顺序逐面填充（画家顺序远→近），每面结束一次 SYNC。
+
+    ``face_count``：面数上限（vreg 或 int，缺省 = N_FACES）。
+    ``all_vertex_color=True``：所有面走顶点色 Gouraud（base 恒 0），不做 f>=8 底面平绿判定。
 
     ``cull=True`` 时开启背面剔除：逐面先算屏幕有符号面积，背面（朝向背离观察者）的面
     跳过填充与其 SYNC。凸体上剔除背面不改变可见画面（背面本就被正面遮挡），但能显著
@@ -438,9 +455,12 @@ def paint_faces(k, cull=False):
     loop_end = k._fresh_label("face_end")
     k.label(loop_top)
     kk = _scr_ld(k, 60)
-    k.braf(loop_end, kk >= k.const(N_FACES))
+    k.braf(loop_end, kk >= _limit(k, face_count))
     f = _scr_ld(k, 16 + kk)
-    base = k.sel(k.const(1), k.const(0), f >= k.const(8))
+    if all_vertex_color:
+        base = k.const(0)
+    else:
+        base = k.sel(k.const(1), k.const(0), f >= k.const(8))
     _scr_st(k, base, 93)
     if cull:
         # 背面剔除：有符号面积 > 0 判为背面，跳过填充与 SYNC（全体 warp 决策一致）。

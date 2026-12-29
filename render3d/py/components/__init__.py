@@ -8,6 +8,7 @@
 - draw   : Bresenham 直线（line）
 - solid  : 八棱锥双轴旋转 + Gouraud 画家填充
 - zbuffer: Z 缓冲（4bit 深度 alloc/clear/write）
+- dynamic_geo: 动态几何（命令区几何，CPU 每帧写入，内核装载+排序+填充）
 - pipeline: 阶段可选的整帧组装（clear/rearm/tick/project/sort/cull/raster/refresh 开关）
 """
 import os as _os
@@ -18,6 +19,6 @@ _ASSEMBLER = _os.path.abspath(_os.path.join(_os.path.dirname(__file__), "..", ".
 if _ASSEMBLER not in _sys.path:
     _sys.path.insert(0, _ASSEMBLER)
 
-from . import draw, fb, frame, lut, pipeline, proj, raster, solid, zbuffer
+from . import draw, dynamic_geo, fb, frame, lut, pipeline, proj, raster, solid, zbuffer
 
-__all__ = ["fb", "raster", "lut", "frame", "pipeline", "proj", "draw", "solid", "zbuffer"]
+__all__ = ["fb", "raster", "lut", "frame", "pipeline", "proj", "draw", "solid", "zbuffer", "dynamic_geo"]
