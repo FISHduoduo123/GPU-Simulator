@@ -26,16 +26,20 @@
 
 **动态几何（`components/dynamic_geo.py`）**：与静态（VT/FACETAB 写死 .DATA）相对，几何数据放
 「命令区」（内存 0x1000 起，CPU 每帧写入），内核从命令区装载几何 → 画家排序 → 逐面填充。
-命令区布局：CMD_HDR（magic=0x444F/version/n_verts/n_faces，16 半字）→ CMD_VTX（4 半字/顶点，
-CPU 侧已完成投影，屏幕空间）→ CMD_FACE（4 半字/面 i0/i1/i2/flags）。编译期把当帧几何烤入 .hex
-（gpu run 单镜像即出真实画面），运行时 CPU 改写命令区可逐帧换几何。
+命令区布局（v2）：CMD_HDR（magic=0x444F/version=2/n_verts/n_faces，16 半字）→
+CMD_VTX（6 半字/顶点：sx, sy, z, color, u, v——CPU 已投影屏幕空间；u,v 为 fp16 纹理坐标）→
+CMD_FACE（5 半字/面：i0,i1,i2,flags,tex_id——tex_id=0 走顶点色 Gouraud，>=1 采样 TEX_<tex_id>）。
+编译期把当帧几何烤入 .hex（gpu run 单镜像即出真实画面），运行时 CPU 改写命令区可逐帧换几何。
+**纹理分支**：tex_id 指向 .DATA 里的 64×64 RGB565 表（TEX_1..TEX_N，连续声明），内核沿边插值
+u,v → 行内插值 → 逐像素采样（solid.draw_face_tex）；无纹理面或 tex_id=0 仍走顶点色 Gouraud。
+参考模型：`verify/verify_dyngeo.py` 的 _fill_tex（与内核同构）。
 
 **阶段可选性（`pipeline.frame`）**：组装一帧渲染管线时可按编译期开关选择阶段——
 `pipeline.frame(k, tid, *, clear=True, rearm=True, tick=True, project=True, sort=True, cull=False, raster=True, refresh=True)`。
 缺省值等于完整管线（清屏→重臂→帧计数→投影→排序→逐面填充→刷新），与显式组装逐字节一致。
 `sort`/`raster` 依赖 `project`（违反抛 `BuildError`）；`clear=False` 做帧累积、`tick=False` 静态场景、`refresh=False` 离线渲染。
 
-验证见 `py/tests/`（101 个测试全绿）与 `py/verify/`。
+验证见 `py/tests/`（105 个测试全绿）与 `py/verify/`。
 
 **手写参考内核**（`asm/kernels/`，golden 对拍基准）：
 
@@ -57,7 +61,7 @@ render3d/
 │   ├── components/        # 管线部件：fb raster solid draw proj lut frame zbuffer pipeline dynamic_geo
 │   ├── sim3d.py           # ISA 模拟器
 │   ├── _workdir.py        # 测试用仓库内工作目录
-│   ├── tests/             # 单元 + golden 测试（101 个）
+│   ├── tests/             # 单元 + golden 测试（105 个）
 │   └── verify/            # 参考模型验证脚本（verify_full / verify_cubes / verify_cube_persp / edge_check）
 ├── asm/
 │   └── kernels/           # 手写参考内核（golden 对拍基准）
@@ -186,7 +190,7 @@ python verify_cube_persp.py 0 7 ... # cube_persp：同上（现场汇编并自�
 
 Rust 版汇编器与 Python 版逐字节一致（见 `assembler/README.md`）；`.hex` 不入库（`.gitignore`）。
 
-**单元 + golden 测试**（仓库根目录运行，101 个全绿）：
+**单元 + golden 测试**（仓库根目录运行，105 个全绿）：
 
 ```bash
 python -m unittest discover -s render3d/py/tests -t .

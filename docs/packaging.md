@@ -73,9 +73,14 @@ CPU 每帧可改写。命令区布局（小端半字）：
 
 | 偏移 | 字段 |
 |---|---|
-| 0x1000 | CMD_HDR：magic=0x444F（"Do"）、version、n_verts、n_faces、reserved×12（共 16 半字） |
-| 0x1010 | CMD_VTX：x,y,z,color 共 4 半字/顶点（x,y,z 为屏幕空间 int16，CPU 侧已完成投影，color 为 RGB565） |
-| 0x1010+4n | CMD_FACE：i0,i1,i2,flags 共 4 半字/面（顶点索引引用顶点表；flags bit0 = 双面，当前内核不剔除） |
+| 0x1000 | CMD_HDR：magic=0x444F（"Do"）、version=2、n_verts、n_faces、reserved×12（共 16 半字） |
+| 0x1010 | CMD_VTX：sx,sy,z,color,u,v 共 6 半字/顶点（sx,sy,z 屏幕空间 int16，CPU 侧已投影，color=RGB565，u/v=fp16 纹理坐标） |
+| 0x1010+6n | CMD_FACE：i0,i1,i2,flags,tex_id 共 5 半字/面（顶点索引引用顶点表；flags bit0 = 双面；tex_id=0 顶点色，>=1 采样 TEX_<tex_id> 64×64 RGB565） |
+
+内核纹理分支：tex_id>=1 时按沿边插值 UV（tR/tL 公式，Gouraud 同构）→ 行内插值 → 逐像素 clamp →
+`tex[vi*64+ui]` 采样 TEX_<tex_id>（连续声明的 .DATA 表）；tex_id=0 仍走顶点色 Gouraud；纹理表未声明时
+整个纹理分支不发射。manifest 的 expected 追加 n_verts/n_faces；`docs/packaging.md` 纹理测试
+`test_dynamic_geo.py` 的 TestDynamicGeoTexture 以砖墙向量（TEX_1）验收。
 
 内核读取：读命令头 → 拷贝顶点 → VSCR（与 solid 布局一致）→ 转写面表 → FACETAB（4*索引）→
 painter_sort（按面数 m）→ 逐面填充（全顶点色 Gouraud，无 f>=8 平绿分支）。编译期把当帧几何

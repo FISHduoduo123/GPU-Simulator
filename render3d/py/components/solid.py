@@ -41,6 +41,9 @@ _FACES = [
 OX, OY = 128, 64
 N_FACES = 14
 ZERO_F = 0.0
+TEX_W = 64
+TEX_H = 64
+TEX_PIXELS = TEX_W * TEX_H
 
 
 def _limit(k, face_count):
@@ -437,11 +440,191 @@ def draw_face(k, f, base):
 
 
 # ---------------------------------------------------------------------- 完整画家循环
-def paint_faces(k, cull=False, face_count=None, all_vertex_color=False):
+
+def draw_face_tex(k, f, tex_id, n_tex=1):
+    """纹理面填充：UV 沿边插值 + 行内插值，逐像素采样 TEX_<tex_id>（RGB565，64×64）。
+
+    VSCR 6 半字/顶点（sx, sy, z, color, u, v）；FACETAB 存 6*vi 的 VSCR 偏移。
+    tex_id：U16 vreg，1..n_tex 选择纹理表；TEX_1..TEX_<n_tex> 连续声明（每个 4096 半字）。
+    """
+    f0 = _ld(k, "FACETAB", 3 * f)
+    f1 = _ld(k, "FACETAB", 3 * f + 1)
+    f2 = _ld(k, "FACETAB", 3 * f + 2)
+
+    x0 = _ld(k, "VSCR", f0)
+    y0 = _ld(k, "VSCR", f0 + 1)
+    ub0 = _ld(k, "VSCR", f0 + 4)
+    vb0 = _ld(k, "VSCR", f0 + 5)
+    x1 = _ld(k, "VSCR", f1)
+    y1 = _ld(k, "VSCR", f1 + 1)
+    ub1 = _ld(k, "VSCR", f1 + 4)
+    vb1 = _ld(k, "VSCR", f1 + 5)
+    x2 = _ld(k, "VSCR", f2)
+    y2 = _ld(k, "VSCR", f2 + 1)
+    ub2 = _ld(k, "VSCR", f2 + 4)
+    vb2 = _ld(k, "VSCR", f2 + 5)
+
+    # ---- 顶点按 y 升序（x, y, u, v 一起交换；u/v 存 fp16 位模式 U16）----
+    tmp = k.new_reg(U16, "swapT")
+
+    def cswap(xa, ya, ua, va, xb, yb, ub, vb):
+        with k.if_(ya > yb):
+            k.set(tmp, xa); k.set(xa, xb); k.set(xb, tmp)
+            k.set(tmp, ya); k.set(ya, yb); k.set(yb, tmp)
+            k.set(tmp, ua); k.set(ua, ub); k.set(ub, tmp)
+            k.set(tmp, va); k.set(va, vb); k.set(vb, tmp)
+
+    cswap(x0, y0, ub0, vb0, x1, y1, ub1, vb1)
+    cswap(x1, y1, ub1, vb1, x2, y2, ub2, vb2)
+    cswap(x0, y0, ub0, vb0, x1, y1, ub1, vb1)
+
+    yA = y0
+    yB = y1
+    yC = y2
+    _scr_st(k, yA, 90)
+    _scr_st(k, yC, 91)
+    _scr_st(k, ub0, 100)
+    _scr_st(k, vb0, 101)
+    _scr_st(k, ub1, 102)
+    _scr_st(k, vb1, 103)
+    _scr_st(k, ub2, 104)
+    _scr_st(k, vb2, 105)
+
+    # ---- 边参数（与 Gouraud 路径同构：invDy / step / xf seed）----
+    dyAB = yB - yA
+    invAB = k.hrecip(k.i2f(dyAB))
+    _scr_st(k, invAB, 70)
+    stepAB = k.hfma(k.i2f(x1 - x0), invAB, k.fconst(ZERO_F))
+    _scr_st(k, stepAB, 67)
+    _scr_st(k, k.i2f(x0), 64)
+
+    dyAC = yC - yA
+    invAC = k.hrecip(k.i2f(dyAC))
+    _scr_st(k, invAC, 71)
+    stepAC = k.hfma(k.i2f(x2 - x0), invAC, k.fconst(ZERO_F))
+    _scr_st(k, stepAC, 69)
+    _scr_st(k, k.i2f(x0), 66)
+
+    dyBC = yC - yB
+    invBC = k.hrecip(k.i2f(dyBC))
+    _scr_st(k, invBC, 72)
+    stepBC = k.hfma(k.i2f(x2 - x1), invBC, k.fconst(ZERO_F))
+    _scr_st(k, stepBC, 68)
+    _scr_st(k, k.i2f(x1), 65)
+
+    # ---- 纹理基址：TEX_1 + (tex_id - 1) * 4096 ----
+    tid = k.new_reg(U16, "tid")
+    k.set(tid, tex_id)
+    with k.if_(tid > k.const(n_tex)):
+        k.set(tid, k.const(n_tex))
+    tex_base = k.address("TEX_1") + (tid - k.const(1)) * k.const(TEX_PIXELS)
+
+    # ---- 行循环 ----
+    row = k.mov(yA)
+    with k.while_(row != yC):
+        tA = k.i2f(row - _scr_ld(k, 90))
+        xfR = k.hfma(tA, _scr_ld_f16(k, 69), _scr_ld_f16(k, 66))
+        xfL = k.new_reg(F16, "xfLT")
+        with k.if_(row < yB):
+            k.set(xfL, k.hfma(tA, _scr_ld_f16(k, 67), _scr_ld_f16(k, 64)))
+        with k.else_():
+            tB = k.i2f(row - yB)
+            k.set(xfL, k.hfma(tB, _scr_ld_f16(k, 68), _scr_ld_f16(k, 65)))
+        xiL = k.f2i(xfL)
+        xiR = k.f2i(xfR)
+        _scr_st(k, k.const(0), 92)
+        with k.if_(xiL > xiR):
+            t2 = k.new_reg(U16, "swap2T")
+            k.set(t2, xiL); k.set(xiL, xiR); k.set(xiR, t2)
+            _scr_st(k, k.const(1), 92)
+
+        span = xiR - xiL
+        invSpan = k.new_reg(F16, "invSpanT")
+        with k.if_(span == k.const(0)):
+            k.set(invSpan, k.fconst(ZERO_F))
+        with k.else_():
+            k.set(invSpan, k.hrecip(k.i2f(span)))
+
+        addrL = ((xiL << k.const(7)) | k.const(0x8000)) | row
+        addrR = ((xiR << k.const(7)) | k.const(0x8000)) | row
+        _scr_st(k, addrR, 73)
+
+        # ---- 右端 uv（AC 边）----
+        tR = k.hfma(tA, _scr_ld_f16(k, 71), k.fconst(ZERO_F))
+        uA = _scr_ld_f16(k, 100)
+        uC = _scr_ld_f16(k, 104)
+        uR = k.hfma(uC - uA, tR, uA)
+        vA = _scr_ld_f16(k, 101)
+        vC = _scr_ld_f16(k, 105)
+        vR = k.hfma(vC - vA, tR, vA)
+        _scr_st(k, uR, 76)
+        _scr_st(k, vR, 77)
+
+        # ---- 左端 uv（row<yB ? AB : BC）----
+        uL = k.new_reg(F16, "uL")
+        vL = k.new_reg(F16, "vL")
+        with k.if_(row < yB):
+            tL = k.hfma(tA, _scr_ld_f16(k, 70), k.fconst(ZERO_F))
+            uA2 = _scr_ld_f16(k, 100)
+            uB2 = _scr_ld_f16(k, 102)
+            k.set(uL, k.hfma(uB2 - uA2, tL, uA2))
+            vA2 = _scr_ld_f16(k, 101)
+            vB2 = _scr_ld_f16(k, 103)
+            k.set(vL, k.hfma(vB2 - vA2, tL, vA2))
+        with k.else_():
+            tL = k.hfma(k.i2f(row - yB), _scr_ld_f16(k, 72), k.fconst(ZERO_F))
+            uB3 = _scr_ld_f16(k, 102)
+            uC3 = _scr_ld_f16(k, 104)
+            k.set(uL, k.hfma(uC3 - uB3, tL, uB3))
+            vB3 = _scr_ld_f16(k, 103)
+            vC3 = _scr_ld_f16(k, 105)
+            k.set(vL, k.hfma(vC3 - vB3, tL, vB3))
+
+        # ---- 换边 → 交换 uv 端点 ----
+        with k.if_(_scr_ld(k, 92) != k.const(0)):
+            _scr_st(k, uL, 78)
+            _scr_st(k, vL, 79)
+            k.set(uL, _scr_ld_f16(k, 76))
+            k.set(vL, _scr_ld_f16(k, 77))
+            tmpH = k.new_reg(U16, "tmpH")
+            k.set(tmpH, _scr_ld(k, 78))
+            _scr_st(k, tmpH, 76)
+            k.set(tmpH, _scr_ld(k, 79))
+            _scr_st(k, tmpH, 77)
+
+        du = _scr_ld_f16(k, 76) - uL
+        dv = _scr_ld_f16(k, 77) - vL
+        addrEnd = _scr_ld(k, 73)
+
+        # ---- 行内像素循环：u = uL + du·t, v = vL + dv·t，采样 TEX ----
+        t = k.fconst(ZERO_F)
+        px = k._fresh_label("tpx")
+        pxd = k._fresh_label("tpxd")
+        k.label(px)
+        k.braf(pxd, addrEnd < addrL)
+        u = k.hfma(du, t, uL)
+        v = k.hfma(dv, t, vL)
+        ui = k.f2i(k.hmin(k.hmax(u, k.fconst(0.0)), k.fconst(float(TEX_W - 1))))
+        vi = k.f2i(k.hmin(k.hmax(v, k.fconst(0.0)), k.fconst(float(TEX_H - 1))))
+        off = vi * k.const(TEX_W) + ui
+        pix = k.ldr(tex_base, off)
+        k.str(pix, addrL, 0)
+        addrL += k.const(128)
+        t += invSpan
+        k.bra(px)
+        k.label(pxd)
+
+        row += k.const(1)
+
+
+def paint_faces(k, cull=False, face_count=None, all_vertex_color=False,
+                tex_table=None, n_tex=1):
     """按 SRC 顺序逐面填充（画家顺序远→近），每面结束一次 SYNC。
 
     ``face_count``：面数上限（vreg 或 int，缺省 = N_FACES）。
     ``all_vertex_color=True``：所有面走顶点色 Gouraud（base 恒 0），不做 f>=8 底面平绿判定。
+    ``tex_table``：每面 tex_id 所在表名（如 "FACE_TEX"）；给出时 tex_id != 0 走纹理分支，
+    tex_id == 0 仍走顶点色 Gouraud；``n_tex`` = 纹理页数（TEX_1..TEX_<n_tex> 连续声明）。
 
     ``cull=True`` 时开启背面剔除：逐面先算屏幕有符号面积，背面（朝向背离观察者）的面
     跳过填充与其 SYNC。凸体上剔除背面不改变可见画面（背面本就被正面遮挡），但能显著
@@ -462,7 +645,24 @@ def paint_faces(k, cull=False, face_count=None, all_vertex_color=False):
     else:
         base = k.sel(k.const(1), k.const(0), f >= k.const(8))
     _scr_st(k, base, 93)
-    if cull:
+    if tex_table is not None:
+        # 运行时按面选择：tex_id == 0 → 顶点色 Gouraud；否则 → 纹理采样
+        tex_id = _ld(k, tex_table, f)
+        if cull:
+            area = _face_signed_area(k, f)
+            with k.if_(area <= k.const(0)):
+                with k.if_(tex_id == k.const(0)):
+                    draw_face(k, f, base)
+                with k.else_():
+                    draw_face_tex(k, f, tex_id, n_tex)
+                k.sync()
+        else:
+            with k.if_(tex_id == k.const(0)):
+                draw_face(k, f, base)
+            with k.else_():
+                draw_face_tex(k, f, tex_id, n_tex)
+            k.sync()
+    elif cull:
         # 背面剔除：有符号面积 > 0 判为背面，跳过填充与 SYNC（全体 warp 决策一致）。
         area = _face_signed_area(k, f)
         with k.if_(area <= k.const(0)):

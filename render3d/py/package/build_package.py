@@ -55,10 +55,12 @@ def sha256_file(path):
     return h.hexdigest()
 
 
-def build_package(name, opts, dist_root=None, exe=None, force=False, dynamic=False, frame_idx=1):
+def build_package(name, opts, dist_root=None, exe=None, force=False, dynamic=False, frame_idx=1,
+                  textures=None, tex_geo=None):
     """返回 (ok, msg, pkg_dir)。
 
-    dynamic=True：用动态几何内核（命令区烤入 _octa(frame_idx) 几何）+ verify_dyngeo 对拍；
+    dynamic=True：用动态几何内核（命令区烤入几何）+ verify_dyngeo 对拍；
+    textures: {tex_id: [rgb565 64×64]} 纹理表（TEX_<tex_id> 连续声明）；tex_geo: (verts, faces) 自定义几何。
     其余均为静态 pipeline.frame 路径。
     """
     if dist_root is None:
@@ -66,8 +68,15 @@ def build_package(name, opts, dist_root=None, exe=None, force=False, dynamic=Fal
     exe = exe if exe is not None else find_exe()
 
     if dynamic:
-        verts, faces = _octa(frame_idx)
-        hexf, frame_addr = dyn_build_assemble(name, verts, faces, os.path.join(REPO, "work", "pkg", name))
+        if tex_geo is not None:
+            verts, faces = tex_geo
+        else:
+            verts, faces = _octa(frame_idx)
+        tex_list = None
+        if textures:
+            tex_list = [(str(tid), words) for tid, words in sorted(textures.items(), key=lambda kv: int(str(kv[0]).split("_")[1]))]
+        hexf, frame_addr = dyn_build_assemble(name, verts, faces, os.path.join(REPO, "work", "pkg", name),
+                                              textures=tex_list)
         src_hex = hexf
         gen_by = "pygen v0.7 + components/dynamic_geo"
         verts_used, faces_used = verts, faces

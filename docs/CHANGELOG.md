@@ -180,3 +180,15 @@
     ② gpu run --dump-fb 帧缓冲非空（3916 像素）；③ sim3d/Rust/参考模型三方 0 差异，manifest 记录
     nonzero=3916/instr=332288/n=9/m=14；④ 同几何 3 次运行一致 + 不同姿态（frame 0/1/2）逐帧 0 差异。
   - 测试 101 个全绿。
+- 2026-12-30：**动态几何纹理采样（高优先级）**——
+  - 命令区 v2：每个顶点多 2 半字 u,v（fp16 纹理坐标），每个面多 1 半字 tex_id（纹理页索引，0 = 无纹理
+    走顶点色）；CMD_HDR.version 升到 2 以区分。pack_cmd_payload/write_cmd_region 对应加宽；
+    VSCR 布局扩展为 6 半字/顶点（sx,sy,z,color,u,v）。
+  - solid.py 新增 draw_face_tex（纹理分支）：tex_id != 0 走沿边 UV 插值 + 行内插值 + 逐像素采样
+    TEX_<tex_id>（64×64，TEX_1..TEX_N 连续声明，内核按 tex_id 算基址）；纹理表未声明时整个纹理
+    分支不发射（旧测试不受影响）。
+  - 采样 clamp [0,63]、tex_base = TEX_1 + (tex_id-1)*4096；tex_id > 声明数与 vertex-color 回退。
+  - 新增 brick-wall 验收向量（TEX_1 + 4 顶点 2 三角形矩形）+ 参考模型 _fill_tex；verify_dyngeo
+    扩 v2 格式（verts 6 元组 / faces 5 元组）；test_dynamic_geo 新增 4 条纹理测试。
+  - build_package.py --dynamic 支持 textures/tex_geo 参数（manifest expected 追加 n_verts/n_faces）。
+  - 测试 105 个全绿（101 + 4 纹理验收）。

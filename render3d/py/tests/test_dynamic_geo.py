@@ -65,7 +65,7 @@ class TestDynamicGeo(unittest.TestCase):
         self.assertEqual(int(m["CMD_HDR"], 16), dg.CMD_HDR_OFF)   # 0x1000
         self.assertEqual(int(m["CMD_VTX"], 16), dg.CMD_VTX_OFF)   # 0x1010
         n = len(self.verts1)
-        self.assertEqual(int(m["CMD_FACE"], 16), dg.CMD_VTX_OFF + 4 * n)  # 紧凑布局
+        self.assertEqual(int(m["CMD_FACE"], 16), dg.CMD_VTX_OFF + 6 * n)  # 紧凑布局
 
     # ---- ② gpu-run 帧缓冲非空 ----
     def test_gpu_run_nonempty(self):
@@ -154,3 +154,99 @@ class TestDynamicGeoPackage(unittest.TestCase):
         m = json.load(open(os.path.join(self.pkg, "manifest.json"), encoding="utf-8"))
         self.assertEqual(sum(1 for v in rust.values() if v),
                          m["expected"]["nonzero_pixels"])
+
+
+def brick_texture(w=64, h=64):
+    """生成 64×64 砖墙 RGB565 纹理（砖块 32×16，行间错位，灰浆缝 2px）。"""
+    out = []
+    for y in range(h):
+        row = y // 16
+        off = 16 if (row % 2) else 0
+        for x in range(w):
+            bx = (x + off) % 32
+            by = y % 16
+            out.append(0x8410 if (bx < 2 or by < 2) else 0xB320)
+    return out
+
+
+def wall_geometry(tex_id=1):
+    """屏幕空间矩形墙面（2 三角形），UV 0..63 覆盖整张 64×64 纹理。"""
+    verts = [
+        (64, 16, 64, 0xFFFF, 0.0, 0.0),
+        (192, 16, 64, 0xFFFF, 63.0, 0.0),
+        (192, 112, 64, 0xFFFF, 63.0, 63.0),
+        (64, 112, 64, 0xFFFF, 0.0, 63.0),
+    ]
+    faces = [(0, 1, 2, 0, tex_id), (0, 2, 3, 0, tex_id)]
+    return verts, faces
+
+
+class TestDynamicGeoTexture(unittest.TestCase):
+    """纹理分支验收：砖墙向量（tex_id=1 → TEX_1）。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.exe = vd.find_exe()
+        if cls.exe is None:
+            raise unittest.SkipTest("未找到 gpu.exe（cargo build --release 后重试）")
+        cls.verts, cls.faces = wall_geometry(1)
+        cls.tex = brick_texture()
+        cls.hex, cls.fa = vd.build_and_assemble(
+            "dyngeo_tex", cls.verts, cls.faces, WORK, textures=[("TEX_1", cls.tex)])
+
+    def test_version2_and_layout(self):
+        """命令区 v2：CMD_HDR.version==2；CMD_FACE = CMD_VTX + 6n。"""
+        import subprocess
+        r = subprocess.run([sys.executable, vd.ASSEMBLER_PY,
+                            os.path.join(WORK, "dyngeo_tex.asm"),
+                            os.path.join(WORK, "dyngeo_tex.hex")],
+                           capture_output=True, text=True, encoding="utf-8", errors="replace",
+                           cwd=vd.ASSEMBLER_CWD)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        m = {ln.split("|")[1].strip(): ln.split("|")[2].strip()
+             for ln in r.stdout.splitlines() if "|" in ln}
+        n = len(self.verts)
+        self.assertEqual(int(m["CMD_FACE"], 16), dg.CMD_VTX_OFF + 6 * n)
+
+    def test_rust_framebuffer_shows_brick(self):
+        """gpu run --dump-fb 帧缓冲砖纹可见：含砖块色 + 灰浆色。"""
+        rust = vd.run_rust_dump(self.exe, self.hex, os.path.join(WORK, "tex_rust.fb"))
+        nz = [v for v in rust.values() if v]
+        self.assertGreater(len(nz), 1000)
+        self.assertIn(0xB320, set(nz))
+        self.assertIn(0x8410, set(nz))
+
+    def test_sim3d_matches_rust_and_reference(self):
+        """sim3d ↔ Rust ↔ 参考模型三方 0 差异。"""
+        sim_fb, n = self._run_sim()
+        rust = vd.run_rust_dump(self.exe, self.hex, os.path.join(WORK, "tex_sim.fb"))
+        ref = vd.render_ref(self.verts, self.faces, textures={1: self.tex})
+        d1, f1 = diff_fbs(sim_fb, rust)
+        d2, f2 = diff_fbs(sim_fb, ref)
+        self.assertEqual(d1, 0, "sim3d vs Rust：%r" % f1[:5])
+        self.assertEqual(d2, 0, "sim3d vs 参考模型：%r" % f2[:5])
+        self.assertGreater(n, 1000)
+
+    def test_manifest_has_texture_golden(self):
+        """manifest 指令数/非零像素金标可写。"""
+        import json
+        import shutil
+        _package_dir = os.path.join(PY, "package")
+        if _package_dir not in sys.path:
+            sys.path.insert(0, _package_dir)
+        from build_package import build_package
+        dist = os.path.join(REPO, "work", "unit", "dyngeo_tex_pkg")
+        ok, msg, pkg = build_package(
+            "pkg_dyn_tex", {}, dist_root=dist, exe=self.exe, force=True, dynamic=True,
+            textures={"TEX_1": self.tex}, tex_geo=(self.verts, self.faces))
+        self.assertTrue(ok, msg)
+        m = json.load(open(os.path.join(pkg, "manifest.json"), encoding="utf-8"))
+        self.assertGreater(m["expected"]["instructions"], 0)
+        self.assertGreater(m["expected"]["nonzero_pixels"], 1000)
+        self.assertEqual(m["expected"]["n_verts"], 4)
+        self.assertEqual(m["expected"]["n_faces"], 2)
+
+    def _run_sim(self):
+        sim, n, err = run_frame(0, self.hex, self.fa)
+        self.assertIsNone(err, err)
+        return collect_sim_fb(sim), n
