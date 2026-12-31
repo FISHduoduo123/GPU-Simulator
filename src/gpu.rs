@@ -380,6 +380,12 @@ impl Gpu {
 
     /// 推进一个周期。`start` 上升沿启动。
     pub fn step(&mut self, start: bool) -> GpuOut {
+        self.tick(start);
+        self.out()
+    }
+
+    /// 推进一个周期（不构造 [`GpuOut`]，供批量 API/内部复用）。
+    fn tick(&mut self, start: bool) {
         self.cycle = self.cycle.wrapping_add(1);
 
         let start_rising = start && !self.start_d;
@@ -395,7 +401,7 @@ impl Gpu {
         }
 
         if !self.running || self.done {
-            return self.out();
+            return;
         }
 
         // 1) 读配置项（组合，单周期）
@@ -618,7 +624,28 @@ impl Gpu {
                 }
             }
         }
+    }
 
+    /// 批量推进（性能优化，2026-12-30）：连续跑，直到 **done / 帧缓冲首次 REFRESH（`display.is_dirty()`）/ 达到 `max_cycles` 拍**
+    /// 三者最先发生者——与 `gpu run --dump-fb` 的停止条件一致（无头逐帧路径 A 用它替代每拍 `step()` 的外部循环）。
+    ///
+    /// 语义：
+    /// - `max_cycles == 0` 视为**不限**（与 CLI `--max-cycles 0` 一致）；返回时 `GpuOut.cycle` 为已推进到的周期。
+    /// - 若调用时帧缓冲已 dirty（未消费的 REFRESH / 上电初始黑屏），**不推进任何拍**直接返回；
+    ///   调用方应在构造后先 `display.take_dirty()`，并在每帧导出后再次消费（与 CLI `--dump-fb` 一致）。
+    /// - 首拍自动置 `start` 上升沿：GPU 未启动（刚构造）时生效；已启动/已完成时该边沿无副作用（与 CLI 先 `step(true)` 再循环等价）。
+    /// - 内部走 [`Gpu::tick`]，不逐拍构造 [`GpuOut`]，因此比外部循环调 `step()` 省掉每拍的输出装配开销。
+    pub fn step_until(&mut self, max_cycles: u64) -> GpuOut {
+        if self.done || self.display.is_dirty() {
+            return self.out();
+        }
+        let limit = if max_cycles == 0 { u64::MAX } else { max_cycles };
+        self.tick(true);
+        let mut ran: u64 = 1;
+        while ran < limit && !self.done && !self.display.is_dirty() {
+            self.tick(false);
+            ran += 1;
+        }
         self.out()
     }
 
@@ -678,6 +705,88 @@ mod tests {
             assert_eq!(w.wcu.state, WcuState::Standby);
             assert!(w.cores.iter().all(|c| c.status != STATUS_NORMAL));
         }
+    }
+
+    fn mem_with_refresh_then_halt() -> Memory {
+        // 与汇编器产出的镜像一致：地址 0 保留（0）→ cfg 列表 @1..6（code=7, next=0, grid=4×4, block=1×1）
+        // → 代码 @7：LDI r1 1；STR r1 r0 r0（写 0x0000 控制端口 bit0=1 → REFRESH）；DONE @0x0B
+        let mut mem = Memory::new(64);
+        mem.write(0x0000, 0x0000); // 地址 0 保留
+        mem.write(0x0001, 0x0007); // h0 = code_start = 0x0007
+        mem.write(0x0002, 0x0000); // h1 = next = 0
+        mem.write(0x0003, 0x0004); // h2 = grid_x
+        mem.write(0x0004, 0x0004); // h3 = grid_y
+        mem.write(0x0005, 0x0001); // h4 = block_x
+        mem.write(0x0006, 0x0001); // h5 = block_y
+        mem.write(0x0007, 0x2100); // LDI r1, 1（高 16 位 I[23:8]=0x2100、低 8 位 I[7:0]=0x01 放在高字节 → 0x0100）
+        mem.write(0x0008, 0x0100);
+        mem.write(0x0009, 0xA010); // STR r1 r0 r0（f2=1 数据、f3=0 基址、f4=0 偏移）
+        mem.write(0x000A, 0x0000);
+        mem.write(0x000B, 0x00E0); // DONE
+        mem.write(0x000C, 0x0000);
+        mem
+    }
+
+    #[test]
+    fn step_until_runs_to_done() {
+        let mut gpu = Gpu::with_memory(mem_with_hlt(0x00C0_0000), 0);
+        gpu.display.take_dirty(); // 消费上电初始 dirty（与 CLI 一致）
+        let out = gpu.step_until(0); // 0 = 不限
+        assert!(out.done, "应跑到 done");
+        assert!(out.cycle < 500, "不应超过 500 周期");
+        // done 后再次调用不应再推进周期
+        let c = out.cycle;
+        let out2 = gpu.step_until(0);
+        assert!(out2.done);
+        assert_eq!(out2.cycle, c, "done 后 step_until 不应再推进");
+    }
+
+    #[test]
+    fn step_until_respects_max_cycles() {
+        let mut gpu = Gpu::with_memory(mem_with_hlt(0x00C0_0000), 0);
+        gpu.display.take_dirty();
+        let out = gpu.step_until(1);
+        assert_eq!(out.cycle, 1, "应恰好推进 1 拍（HLT kernel 在第 2 拍即 done）");
+        assert!(!out.done, "1 拍不足以完成 HLT kernel");
+    }
+
+    #[test]
+    fn step_until_stops_on_first_refresh() {
+        let mut gpu = Gpu::with_memory(mem_with_refresh_then_halt(), 1);
+        assert!(gpu.display.take_dirty(), "上电初始 dirty=true（首帧黑屏需重绘）");
+        // 第 0 拍给 start 上升沿；逐拍跑直到 REFRESH（上限 500 拍防挂死）
+        let mut out = gpu.step(true);
+        let mut hit = gpu.display.is_dirty();
+        for _ in 0..500 {
+            if hit {
+                break;
+            }
+            out = gpu.step(false);
+            hit = gpu.display.is_dirty();
+        }
+        assert!(hit, "500 拍内应触发首次 REFRESH（帧缓冲 dirty）");
+        assert!(!out.done, "停在 REFRESH 时尚未 DONE");
+        // dirty 未消费时再次调用不应推进
+        let c = out.cycle;
+        let out2 = gpu.step_until(0);
+        assert_eq!(out2.cycle, c, "dirty 未消费前不应推进");
+    }
+
+    #[test]
+    fn step_until_matches_repeated_step() {
+        let mut a = Gpu::with_memory(mem_with_hlt(0x00E0_0000), 0);
+        let mut b = Gpu::with_memory(mem_with_hlt(0x00E0_0000), 0);
+        a.display.take_dirty();
+        b.display.take_dirty();
+        let out_b = b.step_until(0);
+        let mut out_a = a.step(true);
+        while !out_a.done {
+            out_a = a.step(false);
+        }
+        assert_eq!(out_a.cycle, out_b.cycle, "两种步进方式周期数应一致");
+        assert_eq!(out_a.done, out_b.done);
+        assert_eq!(out_a.warps, out_b.warps, "每 warp 状态应一致");
+        assert_eq!(out_a.sched, out_b.sched);
     }
 
     #[test]

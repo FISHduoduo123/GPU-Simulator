@@ -192,3 +192,4 @@
     扩 v2 格式（verts 6 元组 / faces 5 元组）；test_dynamic_geo 新增 4 条纹理测试。
   - build_package.py --dynamic 支持 textures/tex_geo 参数（manifest expected 追加 n_verts/n_faces）。
   - 测试 105 个全绿（101 + 4 纹理验收）。
+- 2026-12-31：**gpu_core 批量步进 API（性能路径）**——新增 `Gpu::step_until(max_cycles: u64) -> GpuOut`：内部由 `step()` 拆分出 `tick()`（不逐拍构造 GpuOut），批量推进到 **done / 帧缓冲首次 REFRESH（dirty）/ 上限** 三者最先发生；`0` = 不限（与 `--max-cycles 0` 一致）；调用前需 `display.take_dirty()`（与 `--dump-fb` 一致）；首拍自动置 start 上升沿（未启动生效，已启动/已完成无副作用）。CLI `run` 默认安静模式改走批量（无头直通；窗口模式 256 拍一批以保持消息泵节奏），`--trace` / `step` 交互仍逐拍。验证：`cargo test --workspace --release` 全绿（gpu_core 16 例，含 5 个 step_until 专项；assembler 49 例）；`spin.hex`/`cube.hex` 的 `--dump-fb` 输出与改动前逐字节一致。**实测说明**：墙钟提升很小（6.29M 周期 1.44s→1.45s、cube 首帧 315ms→309ms），瓶颈在每拍仿真本身（约 230ns/拍）而非外部循环/GpuOut 装配；如需数量级提速需后续做 tick 热点剖析（候选：cfg 已载入后跳过 load_cfg、端口数组复用、CycleOut 拷贝消除）。

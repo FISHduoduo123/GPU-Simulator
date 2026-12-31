@@ -574,12 +574,15 @@ fn run_device(args: &[String], step_mode: bool) -> ExitCode {
     if trace || step_mode {
         print_gpu(&g, &out);
     }
+    // 批量步进：run 默认路径（无头直通到 done/首次 REFRESH/上限；窗口模式 256 拍一批）；trace/step 仍逐拍。
+    let batch = !trace && !step_mode;
+    let mut advanced: u64 = 1; // 上一轮实际推进的周期数（窗口泵按周期节流）
     let mut pump_tick: u64 = 0;
     loop {
         // 窗口每 256 周期才泵一次消息（PeekMessageW 为系统调用，逐周期调用浪费）；
         // 未到点只查 dirty 决定是否重绘（此时不碰消息队列）
         if let Some(d) = display.as_mut() {
-            pump_tick += 1;
+            pump_tick += advanced;
             let due = pump_tick >= 256 || g.display.is_dirty();
             if due {
                 pump_tick = 0;
@@ -613,7 +616,22 @@ fn run_device(args: &[String], step_mode: bool) -> ExitCode {
             println!("[用户退出] 已运行 {} 周期", out.cycle);
             break;
         }
-        out = g.step(false);
+        let before = out.cycle;
+        if batch {
+            // 无头：预算 = 距 maxcycles 的剩余拍数（0 = 不限，与 CLI 约定一致）；
+            // 窗口：256 拍一批（保持 256 周期泵消息的响应节奏）。
+            let budget: u64 = if headless {
+                if maxcycles == u64::MAX { 0 } else { maxcycles.saturating_sub(out.cycle) }
+            } else if maxcycles == u64::MAX {
+                256
+            } else {
+                256u64.min(maxcycles.saturating_sub(out.cycle))
+            };
+            out = g.step_until(budget);
+        } else {
+            out = g.step(false);
+        }
+        advanced = out.cycle.saturating_sub(before).max(1);
         if trace || step_mode {
             print_gpu(&g, &out);
         }
