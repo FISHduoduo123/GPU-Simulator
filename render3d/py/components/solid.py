@@ -6,7 +6,8 @@
 - ``FACETAB``：14 面 × 3 半字，存顶点在 VT 内的偏移（4·vi），前 8 面侧面、后 6 面底面。
 - ``VSCR`` ：投影后每顶点 4 半字（sx, sy, z(+64 偏置), color）。
 - ``SCR``  ：512 半字工作区，布局与手写一致：
-  0..13 每面 z 之和 SZ；16..29 面序 SRC；60 面循环计数 k；
+  112..151 每面 z 之和 SZ（SZ_BASE=112，避开 SRC）；16..55 面序 SRC（动态面数最大 40）；
+  60 面循环计数 k；
   64 XFAB / 65 XBCBASE / 66 XFAC / 67 STEPAB / 68 STEPBC / 69 STEPAC；
   70 INVDYAB / 71 INVDYAC / 72 INVDYBC；73 addrEnd；76..78 cR 暂存；
   80..88 CCOL（排序后 A.R..C.B，fp16）；90 yA；91 yC；92 换边标志；93 底面标志。
@@ -162,38 +163,44 @@ def _face_zsum(k, i):
     return z0 + z1 + z2
 
 
-def painter_sort(k, face_count=None):
-    """按 z 之和降序插入排序，结果写入 SCR[16..15+n]（SRC），z 和写 SCR[0..n-1]（SZ）。
+# SZ（每面 z 和）在 SCR 中的基址：避开 SRC[16..15+n]（n 最大 40 ⇒ 16..55）与其它工作区
+# （0..13 / 60..105）。40 面时 SZ 占 112..151，互不重叠。
+SZ_BASE = 112
 
-    ``face_count``：面数上限（vreg 或 int，缺省 = N_FACES）。SCR 布局限制：面表区必须落在
+
+def painter_sort(k, face_count=None):
+    """按 z 之和降序插入排序，结果写入 SCR[16..15+n]（SRC），z 和写 SCR[SZ_BASE..SZ_BASE+n-1]。
+
+    ``face_count``：面数上限（vreg 或 int，缺省 = N_FACES）。SCR 布局限制：SRC 区必须落在
     SA 前 60 半字（面循环 k 占 SCR[60]），故面数上限受限（见 dynamic_geo.MAX_FACES）。
+    SZ 单独放 SCR[SZ_BASE..] 避免与 SRC 重叠（40 面时 112..151）。
     """
     limit = _limit(k, face_count)
     # 1) 每面 z 和 + 初始化 SRC[i]=i
     i = k.new_reg(U16, "i")
     k.set(i, 0)
     with k.while_(i != limit):
-        _scr_st(k, k.const(0), i)                 # SZ[i] = 0
+        _scr_st(k, k.const(0), SZ_BASE + i)       # SZ[i] = 0
         _scr_st(k, i, 16 + i)                     # SRC[i] = i（off = 16 + i，vreg）
         s = _face_zsum(k, i)
-        _scr_st(k, s, i)                          # SZ[i] = sum
+        _scr_st(k, s, SZ_BASE + i)                # SZ[i] = sum
         i += k.const(1)
     # 2) 插入排序（降序）
     i = k.new_reg(U16, "i")
     k.set(i, 1)
     with k.while_(i != limit):
-        keyV = _scr_ld(k, i)
+        keyV = _scr_ld(k, SZ_BASE + i)
         keyI = _scr_ld(k, 16 + i)
         j = k.new_reg(U16, "j")
         k.set(j, i)
         with k.while_(j != k.const(0)):
-            with k.if_(_scr_ld(k, j - k.const(1)) < keyV):
-                _scr_st(k, _scr_ld(k, j - k.const(1)), j)        # SZ[j] = SZ[j-1]
+            with k.if_(_scr_ld(k, SZ_BASE + j - k.const(1)) < keyV):
+                _scr_st(k, _scr_ld(k, SZ_BASE + j - k.const(1)), SZ_BASE + j)        # SZ[j] = SZ[j-1]
                 _scr_st(k, _scr_ld(k, 16 + j - k.const(1)), 16 + j)  # SRC[j] = SRC[j-1]
                 j -= k.const(1)
             with k.else_():
                 k.brk()
-        _scr_st(k, keyV, j)
+        _scr_st(k, keyV, SZ_BASE + j)
         _scr_st(k, keyI, 16 + j)
         i += k.const(1)
 

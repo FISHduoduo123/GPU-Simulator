@@ -26,10 +26,15 @@
 
 **动态几何（`components/dynamic_geo.py`）**：与静态（VT/FACETAB 写死 .DATA）相对，几何数据放
 「命令区」（内存 0x1000 起，CPU 每帧写入），内核从命令区装载几何 → 画家排序 → 逐面填充。
-命令区布局（v2）：CMD_HDR（magic=0x444F/version=2/n_verts/n_faces，16 半字）→
-CMD_VTX（6 半字/顶点：sx, sy, z, color, u, v——CPU 已投影屏幕空间；u,v 为 fp16 纹理坐标）→
-CMD_FACE（5 半字/面：i0,i1,i2,flags,tex_id——tex_id=0 走顶点色 Gouraud，>=1 采样 TEX_<tex_id>）。
-编译期把当帧几何烤入 .hex（gpu run 单镜像即出真实画面），运行时 CPU 改写命令区可逐帧换几何。
+命令区布局（v2，**容量预留**，各表地址与烘焙几何 n/m 无关）：
+CMD_HDR（magic=0x444F/version=2/n_verts/n_faces，16 半字 @0x1000）→
+CMD_VTX（6 半字/顶点：sx, sy, z, color, u, v——CPU 已投影屏幕空间；u,v 为 fp16 纹理坐标；
+容量 6*MAX_VERTS=384 半字 @0x1010，烘焙数据紧凑放前 6n、其后 0 填充）→
+CMD_FACE（5 半字/面：i0,i1,i2,flags,tex_id——tex_id=0 走顶点色 Gouraud，>=1 采样 TEX_<tex_id>；
+容量 5*MAX_FACES=200 半字 @0x1190，烘焙数据紧凑放前 5m、其后 0 填充）→ VSCR @0x1258 起。
+MAX_VERTS=64 / MAX_FACES=40；运行时写满容量（0x1000..0x1257）不会覆盖 VSCR 及后续内核表。
+编译期把当帧几何烤入 .hex（gpu run 单镜像即出真实画面），运行时 CPU 改写命令区可逐帧换几何；
+包 manifest 的 `expected.cmd_region` 给出各表固定地址金标（含 TEX_1 @0x1679，位于 FRAME 之后）。
 **纹理分支**：tex_id 指向 .DATA 里的 64×64 RGB565 表（TEX_1..TEX_N，连续声明），内核沿边插值
 u,v → 行内插值 → 逐像素采样（solid.draw_face_tex）；无纹理面或 tex_id=0 仍走顶点色 Gouraud。
 参考模型：`verify/verify_dyngeo.py` 的 _fill_tex（与内核同构）。

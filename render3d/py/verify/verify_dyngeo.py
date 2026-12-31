@@ -195,8 +195,24 @@ def spin_faces(tex_id=0):
     return [(a, b, c, 0, tex_id) for (a, b, c) in _solid._FACES]
 
 
-def build_and_assemble(name, verts, faces, out_dir, textures=None):
-    """组装动态几何内核 → 汇编 → (hex_path, FRAME 地址)。out_dir 相对路径会按仓库根解析。"""
+def parse_asm_symbols(stdout):
+    """解析汇编器 stdout 的标签表 → {符号名: 地址(int)}（表行形如 `| CMD_FACE | 1190|`）。"""
+    out = {}
+    for ln in stdout.splitlines():
+        parts = ln.split("|")
+        if len(parts) >= 3:
+            name = parts[1].strip()
+            addr = parts[2].strip()
+            if name and re.fullmatch(r"[0-9A-Fa-f]{4}", addr):
+                out[name] = int(addr, 16)
+    return out
+
+
+def build_and_assemble(name, verts, faces, out_dir, textures=None, return_symbols=False):
+    """组装动态几何内核 → 汇编 → (hex_path, FRAME 地址[, 符号表])。out_dir 相对路径会按仓库根解析。
+
+    return_symbols=True 时第三项为 {符号名: 地址}（用于 manifest 记录数据表地址金标）。
+    """
     from components import dynamic_geo
     if not os.path.isabs(out_dir):
         out_dir = os.path.join(REPO, out_dir)
@@ -210,7 +226,10 @@ def build_and_assemble(name, verts, faces, out_dir, textures=None):
     assert r.returncode == 0, r.stderr
     m = re.search(r"\|\s*FRAME\s*\|\s*([0-9A-Fa-f]{4})\s*\|", r.stdout)
     assert m, "FRAME 地址未在汇编器输出中找到"
-    return hex_path, int(m.group(1), 16)
+    frame_addr = int(m.group(1), 16)
+    if return_symbols:
+        return hex_path, frame_addr, parse_asm_symbols(r.stdout)
+    return hex_path, frame_addr
 
 
 def run_rust_dump(exe, hex_path, out_path, extra=()):

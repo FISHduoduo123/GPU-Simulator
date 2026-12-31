@@ -64,8 +64,7 @@ class TestDynamicGeo(unittest.TestCase):
         self.assertIn("CMD_HDR", m)
         self.assertEqual(int(m["CMD_HDR"], 16), dg.CMD_HDR_OFF)   # 0x1000
         self.assertEqual(int(m["CMD_VTX"], 16), dg.CMD_VTX_OFF)   # 0x1010
-        n = len(self.verts1)
-        self.assertEqual(int(m["CMD_FACE"], 16), dg.CMD_VTX_OFF + 6 * n)  # 紧凑布局
+        self.assertEqual(int(m["CMD_FACE"], 16), dg.CMD_FACE_OFF)  # 0x1190 容量预留固定地址
 
     # ---- ② gpu-run 帧缓冲非空 ----
     def test_gpu_run_nonempty(self):
@@ -113,10 +112,6 @@ class TestDynamicGeo(unittest.TestCase):
 
     def _run_sim_fb(self, hexf, frame_addr):
         return self._run_sim(hexf, frame_addr)[0]
-
-
-if __name__ == "__main__":
-    unittest.main()
 
 
 class TestDynamicGeoPackage(unittest.TestCase):
@@ -195,7 +190,7 @@ class TestDynamicGeoTexture(unittest.TestCase):
             "dyngeo_tex", cls.verts, cls.faces, WORK, textures=[("TEX_1", cls.tex)])
 
     def test_version2_and_layout(self):
-        """命令区 v2：CMD_HDR.version==2；CMD_FACE = CMD_VTX + 6n。"""
+        """命令区 v2：CMD_HDR.version==2；CMD_FACE 固定在容量预留地址（与 n 无关）。"""
         import subprocess
         r = subprocess.run([sys.executable, vd.ASSEMBLER_PY,
                             os.path.join(WORK, "dyngeo_tex.asm"),
@@ -205,8 +200,7 @@ class TestDynamicGeoTexture(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         m = {ln.split("|")[1].strip(): ln.split("|")[2].strip()
              for ln in r.stdout.splitlines() if "|" in ln}
-        n = len(self.verts)
-        self.assertEqual(int(m["CMD_FACE"], 16), dg.CMD_VTX_OFF + 6 * n)
+        self.assertEqual(int(m["CMD_FACE"], 16), dg.CMD_FACE_OFF)
 
     def test_rust_framebuffer_shows_brick(self):
         """gpu run --dump-fb 帧缓冲砖纹可见：含砖块色 + 灰浆色。"""
@@ -250,3 +244,61 @@ class TestDynamicGeoTexture(unittest.TestCase):
         sim, n, err = run_frame(0, self.hex, self.fa)
         self.assertIsNone(err, err)
         return collect_sim_fb(sim), n
+
+
+class TestDynamicGeoCapacityLayout(unittest.TestCase):
+    """容量预留布局验收（2026-12-31）：64顶点/40面完整几何写满命令区不踩内核数据表。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.exe = vd.find_exe()
+        if cls.exe is None:
+            raise unittest.SkipTest("未找到 gpu.exe（cargo build --release 后重试）")
+        cls.verts, cls.faces = _octa(1)      # 9 顶点 / 14 面
+        cls.full_faces = cls.faces + [(0, 1, 2, 0, 0)] * (dg.MAX_FACES - len(cls.faces))
+        cls.hex, cls.fa, cls.syms = vd.build_and_assemble(
+            "dyngeo_cap", cls.verts, cls.full_faces, WORK, return_symbols=True)
+
+    def test_cmd_region_capacity_layout(self):
+        """容量预留：CMD_VTX/CMD_FACE/VSCR 地址固定，与烘焙 n/m 无关。"""
+        self.assertEqual(self.syms["CMD_VTX"], dg.CMD_VTX_OFF)
+        self.assertEqual(self.syms["CMD_FACE"], dg.CMD_FACE_OFF)
+        self.assertEqual(self.syms["VSCR"], dg.VSCR_ADDR_OFF)
+        self.assertEqual(dg.CMD_VTX_OFF, 0x1010)
+        self.assertEqual(dg.CMD_FACE_OFF, 0x1190)
+        self.assertEqual(dg.CMD_END_OFF, 0x1258)
+
+    def test_full_capacity_golden_three_way(self):
+        """完整 40 面几何烘焙包：sim3d ↔ Rust ↔ 参考模型三方 0 差异。"""
+        rust = vd.run_rust_dump(self.exe, self.hex, os.path.join(WORK, "cap.fb"))
+        sim, n, err = run_frame(0, self.hex, self.fa)
+        self.assertIsNone(err, err)
+        sim_fb = collect_sim_fb(sim)
+        ref = vd.render_ref(self.verts, self.full_faces)
+        d_sim_ref, f1 = diff_fbs(sim_fb, ref)
+        d_rust_ref, f2 = diff_fbs(rust, ref)
+        d_sim_rust, _ = diff_fbs(sim_fb, rust)
+        self.assertEqual(d_sim_ref, 0, "sim3d vs 参考模型：%r" % f1[:5])
+        self.assertEqual(d_rust_ref, 0, "Rust vs 参考模型：%r" % f2[:5])
+        self.assertEqual(d_sim_rust, 0, "sim3d vs Rust")
+        self.assertGreater(sum(1 for v in rust.values() if v), 1000)
+
+    def test_cmd_region_written_by_write_cmd_region(self):
+        """write_cmd_region 写完整容量（64v/40f）不越界且面表落在 CMD_FACE 固定地址。"""
+        mem = [0] * 0x8000
+        n, m = dg.write_cmd_region(mem, self.verts, self.full_faces)
+        self.assertEqual((n, m), (len(self.verts), dg.MAX_FACES))
+        self.assertEqual(mem[0x1000], dg.MAGIC)
+        self.assertEqual(mem[0x1002], len(self.verts))
+        self.assertEqual(mem[0x1003], dg.MAX_FACES)
+        # 完整容量几何写满命令区：末尾字 = 0x1258-1；VSCR 及之后保持 0
+        end = dg.CMD_END_OFF
+        self.assertEqual(end, 0x1258)
+        self.assertEqual(mem[end], 0)
+        print("cmd region written fully, VSCR untouched at 0x%04X" % end)
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+

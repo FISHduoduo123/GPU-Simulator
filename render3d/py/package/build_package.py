@@ -34,6 +34,7 @@ sys.path.insert(0, VERIFY)
 from verify_hw import build_kernel, run_sim3d, run_rust, find_exe  # noqa: E402
 from verify_dyngeo import project_spin, spin_faces, build_and_assemble as dyn_build_assemble  # noqa: E402
 from components import solid as _solid  # noqa: E402
+from components import dynamic_geo as _dg  # noqa: E402
 
 IS_ISA = "gpu-24bit-v1"
 IS_REFRESH = "0x0000 bit0 rising edge"
@@ -75,8 +76,9 @@ def build_package(name, opts, dist_root=None, exe=None, force=False, dynamic=Fal
         tex_list = None
         if textures:
             tex_list = [(str(tid), words) for tid, words in sorted(textures.items(), key=lambda kv: int(str(kv[0]).split("_")[1]))]
-        hexf, frame_addr = dyn_build_assemble(name, verts, faces, os.path.join(REPO, "work", "pkg", name),
-                                              textures=tex_list)
+        hexf, frame_addr, symbols = dyn_build_assemble(
+            name, verts, faces, os.path.join(REPO, "work", "pkg", name),
+            textures=tex_list, return_symbols=True)
         src_hex = hexf
         gen_by = "pygen v0.7 + components/dynamic_geo"
         verts_used, faces_used = verts, faces
@@ -115,6 +117,13 @@ def build_package(name, opts, dist_root=None, exe=None, force=False, dynamic=Fal
     if dynamic:
         expected["n_verts"] = len(verts_used)
         expected["n_faces"] = len(faces_used)
+        # 数据表地址金标（容量预留后的固定地址；运行时按此写命令区 / 上传纹理）
+        names = ["CMD_HDR", "CMD_VTX", "CMD_FACE", "VSCR", "FACETAB", "FACE_TEX", "SCR", "FRAME"]
+        expected["cmd_region"] = {
+            n: "0x%04X" % symbols[n] for n in names if n in symbols
+        }
+        if "TEX_1" in symbols:
+            expected["cmd_region"]["TEX_1"] = "0x%04X" % symbols["TEX_1"]
     sha = sha256_file(hex_out)
     manifest = {
         "name": name,
