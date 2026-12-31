@@ -56,6 +56,27 @@ def sha256_file(path):
     return h.hexdigest()
 
 
+def _hex_max_addr(hex_path):
+    """.hex 镜像中最大地址（半字）；整行 `ADDR: w0 w1 ...` 取 base+len-1。"""
+    max_addr = None
+    with open(hex_path, encoding="utf-8", errors="replace") as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            a, _, rest = line.partition(":")
+            try:
+                base = int(a, 16)
+            except ValueError:
+                continue
+            words = rest.split()
+            if not words:
+                continue
+            end = base + len(words) - 1
+            max_addr = end if max_addr is None or end > max_addr else max_addr
+    return max_addr
+
+
 def build_package(name, opts, dist_root=None, exe=None, force=False, dynamic=False, frame_idx=1,
                   textures=None, tex_geo=None):
     """返回 (ok, msg, pkg_dir)。
@@ -100,6 +121,12 @@ def build_package(name, opts, dist_root=None, exe=None, force=False, dynamic=Fal
     if diff != 0:
         return False, "对拍差异=%d（必须为 0），拒绝打包" % diff, None
 
+    # 2.5) 镜像硬门槛：必须完全 < 0x8000（VRAM 区），否则代码落进显存 → 首帧光栅破坏指令流
+    image_end = _hex_max_addr(src_hex)
+    if image_end is None or image_end >= 0x8000:
+        return False, "拒绝打包：镜像越过 0x8000（止于 %s），代码会落进 VRAM 并被光栅写入破坏" % (
+            ("0x%04X" % image_end) if image_end is not None else "<unparseable>"), None
+
     # 3) 产物
     pkg_dir = os.path.join(dist_root, name)
     if os.path.exists(pkg_dir):
@@ -122,8 +149,11 @@ def build_package(name, opts, dist_root=None, exe=None, force=False, dynamic=Fal
         expected["cmd_region"] = {
             n: "0x%04X" % symbols[n] for n in names if n in symbols
         }
-        if "TEX_1" in symbols:
-            expected["cmd_region"]["TEX_1"] = "0x%04X" % symbols["TEX_1"]
+        # 记录所有连续 TEX 页（TEX_1..TEX_N）：VRAM 之前紧跟 FRAME、步长 0x1000
+        tex_symbols = sorted([n for n in symbols if n.startswith("TEX_") and n[4:].isdigit()],
+                             key=lambda n: int(n[4:]))
+        for n in tex_symbols:
+            expected["cmd_region"][n] = "0x%04X" % symbols[n]
     sha = sha256_file(hex_out)
     manifest = {
         "name": name,
