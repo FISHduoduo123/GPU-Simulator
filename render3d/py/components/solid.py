@@ -448,11 +448,16 @@ def draw_face(k, f, base):
 
 # ---------------------------------------------------------------------- 完整画家循环
 
-def draw_face_tex(k, f, tex_id, n_tex=1):
+def draw_face_tex(k, f, tex_id, n_tex=1, color_key=False):
     """纹理面填充：UV 沿边插值 + 行内插值，逐像素采样 TEX_<tex_id>（RGB565，64×64）。
 
     VSCR 6 半字/顶点（sx, sy, z, color, u, v）；FACETAB 存 6*vi 的 VSCR 偏移。
     tex_id：U16 vreg，1..n_tex 选择纹理表；TEX_1..TEX_<n_tex> 连续声明（每个 4096 半字）。
+    UV **取模平铺**（全局）：u/v 允许 >63，逐像素 ``& 63`` 回绕——u/v ∈ [0,63] 时与旧钳位
+    逐半字等价（负值仍钳 0），墙面/flat 按世界坐标传 u/v 即自动平铺。
+    color_key（**编译期**变体）：True 时采样值 == 0x0000 的像素跳过写入（精灵透出
+    后面已画内容）；由 paint_faces 按面 flags bit2 分流，墙纹理（flags=0）走无跳色路径，
+    热循环零额外开销。
     """
     f0 = _ld(k, "FACETAB", 3 * f)
     f1 = _ld(k, "FACETAB", 3 * f + 1)
@@ -611,11 +616,16 @@ def draw_face_tex(k, f, tex_id, n_tex=1):
         k.braf(pxd, addrEnd < addrL)
         u = k.hfma(du, t, uL)
         v = k.hfma(dv, t, vL)
-        ui = k.f2i(k.hmin(k.hmax(u, k.fconst(0.0)), k.fconst(float(TEX_W - 1))))
-        vi = k.f2i(k.hmin(k.hmax(v, k.fconst(0.0)), k.fconst(float(TEX_H - 1))))
+        # UV 取模平铺：&63 回绕（负值仍钳 0；u/v ∈ [0,63] 与旧钳位等价）
+        ui = k.f2i(k.hmax(u, k.fconst(0.0))) & k.const(TEX_W - 1)
+        vi = k.f2i(k.hmax(v, k.fconst(0.0))) & k.const(TEX_H - 1)
         off = vi * k.const(TEX_W) + ui
         pix = k.ldr(tex_base, off)
-        k.str(pix, addrL, 0)
+        if color_key:
+            with k.if_(pix != k.const(0)):
+                k.str(pix, addrL, 0)
+        else:
+            k.str(pix, addrL, 0)
         addrL += k.const(128)
         t += invSpan
         k.bra(px)
@@ -655,19 +665,27 @@ def paint_faces(k, cull=False, face_count=None, all_vertex_color=False,
     if tex_table is not None:
         # 运行时按面选择：tex_id == 0 → 顶点色 Gouraud；否则 → 纹理采样
         tex_id = _ld(k, tex_table, f)
+        # FACE_ATTR[f]：面 flags（bit2 = color-key；由 load_geometry 从 CMD_FACE[5f+3] 转存）
+        flags = _ld(k, "FACE_ATTR", f)
         if cull:
             area = _face_signed_area(k, f)
             with k.if_(area <= k.const(0)):
                 with k.if_(tex_id == k.const(0)):
                     draw_face(k, f, base)
                 with k.else_():
-                    draw_face_tex(k, f, tex_id, n_tex)
+                    with k.if_((flags & k.const(4)) != k.const(0)):
+                        draw_face_tex(k, f, tex_id, n_tex, color_key=True)
+                    with k.else_():
+                        draw_face_tex(k, f, tex_id, n_tex)
                 k.sync()
         else:
             with k.if_(tex_id == k.const(0)):
                 draw_face(k, f, base)
             with k.else_():
-                draw_face_tex(k, f, tex_id, n_tex)
+                with k.if_((flags & k.const(4)) != k.const(0)):
+                    draw_face_tex(k, f, tex_id, n_tex, color_key=True)
+                with k.else_():
+                    draw_face_tex(k, f, tex_id, n_tex)
             k.sync()
     elif cull:
         # 背面剔除：有符号面积 > 0 判为背面，跳过填充与 SYNC（全体 warp 决策一致）。

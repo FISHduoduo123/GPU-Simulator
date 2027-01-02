@@ -145,7 +145,7 @@ def build_package(name, opts, dist_root=None, exe=None, force=False, dynamic=Fal
         expected["n_verts"] = len(verts_used)
         expected["n_faces"] = len(faces_used)
         # 数据表地址金标（容量预留后的固定地址；运行时按此写命令区 / 上传纹理）
-        names = ["CMD_HDR", "CMD_VTX", "CMD_FACE", "VSCR", "FACETAB", "FACE_TEX", "SCR", "FRAME"]
+        names = ["CMD_HDR", "CMD_VTX", "CMD_FACE", "VSCR", "FACETAB", "FACE_TEX", "FACE_ATTR", "SCR", "FRAME"]
         expected["cmd_region"] = {
             n: "0x%04X" % symbols[n] for n in names if n in symbols
         }

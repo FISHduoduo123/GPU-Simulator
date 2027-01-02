@@ -49,14 +49,15 @@ VTX_WORDS = 6 * MAX_VERTS      # 384（容量）
 FACE_WORDS = 5 * MAX_FACES     # 200（容量）
 
 # 动态几何的 .DATA 布局（单 kernel，启动列表 6 半字 @0x0001，保留区 1 字）——**容量预留**：
-#   0x0007 → .space(0xFF9) 垫片 → 0x1000 CMD_HDR
+#   0x0007 FACE_ATTR（面 flags，MAX_FACES 半字）→ .space(0xF2F) 垫片 → 0x1000 CMD_HDR
 #   → 0x1010 CMD_VTX（6*MAX_VERTS=384，烘焙紧凑放前 6n + 0 填充至容量）
 #   → 0x1190 CMD_FACE（5*MAX_FACES=200，烘焙紧凑放前 5m + 0 填充至容量）
 #   → 0x1258 VSCR → FACETAB(3*MAX_FACES) → FACE_TEX(MAX_FACES) → SCR → FRAME
 # 命令区表地址只取决于 MAX_VERTS/MAX_FACES，与烘焙 n/m 无关；运行时写满容量也不越界。
 _DATA_START = 1 + 6
-_PAD = CMD_BASE - _DATA_START          # 0xFF9 = 4089
-assert _DATA_START == 0x0007 and _PAD > 0
+FACE_ATTR_OFF = _DATA_START            # 0x0007：每面 flags（bit2 = color-key）
+_PAD = CMD_BASE - _DATA_START          # 0xFF9 = 4089（含 FACE_ATTR 之后的垫片）
+assert _DATA_START == 0x0007 and _PAD > MAX_FACES
 CMD_FACE_OFF = CMD_VTX_OFF + VTX_WORDS          # 0x1010 + 384 = 0x1190
 CMD_END_OFF = CMD_FACE_OFF + FACE_WORDS         # 0x1190 + 200 = 0x1258
 VSCR_ADDR_OFF = CMD_END_OFF                     # VSCR 固定从 0x1258 起
@@ -81,7 +82,9 @@ def emit_tables(k, verts, faces):
             n_verts, MAX_VERTS, n_faces, MAX_FACES))
     hdr, vtx, face = pack_cmd_payload(verts, faces)
 
-    k.space("CMD_PAD", _PAD)
+    # FACE_ATTR 放 .DATA 最前（0x0007）：面 flags（bit0 双面/bit2 color-key），容量预留
+    k.space("FACE_ATTR", MAX_FACES)
+    k.space("CMD_PAD", _PAD - MAX_FACES)     # 垫片补齐，CMD_HDR 仍落 0x1000
     k.data("CMD_HDR", hdr)
     k.data("CMD_VTX", vtx)
     pad_v = VTX_WORDS - len(vtx)
@@ -123,7 +126,7 @@ def load_geometry(k):
         i += k.const(1)
 
     # 面表位置 = CMD_FACE 符号地址（容量预留的固定基址 0x1190，与 n 无关）
-    # FACETAB[3f+j] = 6 * FACE[5f+j]，j = 0..2；FACE_TEX[f] = FACE[5f+4]
+    # FACETAB[3f+j] = 6 * FACE[5f+j]，j = 0..2；FACE_TEX[f] = FACE[5f+4]；FACE_ATTR[f] = FACE[5f+3]（flags）
     face_base = k.address("CMD_FACE")
     j = k.new_reg(U16, "fj")
     k.set(j, 0)
@@ -133,6 +136,8 @@ def load_geometry(k):
             k.str(fv * k.const(6), k.address("FACETAB"), (j * k.const(3)) + t)
         tid = k.ldr(face_base, (j * k.const(5)) + 4)
         k.str(tid, k.address("FACE_TEX"), j)
+        flags = k.ldr(face_base, (j * k.const(5)) + 3)
+        k.str(flags, k.address("FACE_ATTR"), j)
         j += k.const(1)
 
     return n, m

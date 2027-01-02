@@ -298,6 +298,114 @@ class TestDynamicGeoCapacityLayout(unittest.TestCase):
         print("cmd region written fully, VSCR untouched at 0x%04X" % end)
 
 
+def tiling_wall_geometry(tex_id=1):
+    """2-tile 平铺墙面：u 0..127（2 tiles），v 0..63（1 tile），屏幕 x 64..192。"""
+    verts = [
+        (64, 16, 64, 0xFFFF, 0.0, 0.0),
+        (192, 16, 64, 0xFFFF, 127.0, 0.0),
+        (192, 112, 64, 0xFFFF, 127.0, 63.0),
+        (64, 112, 64, 0xFFFF, 0.0, 63.0),
+    ]
+    faces = [(0, 1, 2, 0, tex_id), (0, 2, 3, 0, tex_id)]
+    return verts, faces
+
+
+def sprite_texture(w=64, h=64):
+    """64×64 精灵纹理：中央 32×32 实心（0xF800），其余 0x0000（color-key 透明）。"""
+    return [0xF800 if (16 <= x < 48 and 16 <= y < 48) else 0x0000
+            for y in range(h) for x in range(w)]
+
+
+def sprite_over_wall_geometry():
+    """墙（远 z=100，tex_id=1 砖纹 flags=0）+ 精灵（近 z=64，tex_id=2 flags=4 color-key）。"""
+    verts = [
+        (0, 0, 100, 0xFFFF, 0.0, 0.0),
+        (255, 0, 100, 0xFFFF, 63.0, 0.0),
+        (255, 127, 100, 0xFFFF, 63.0, 63.0),
+        (0, 127, 100, 0xFFFF, 0.0, 63.0),
+        (64, 32, 64, 0xFFFF, 0.0, 0.0),
+        (192, 32, 64, 0xFFFF, 63.0, 0.0),
+        (192, 96, 64, 0xFFFF, 63.0, 63.0),
+        (64, 96, 64, 0xFFFF, 0.0, 63.0),
+    ]
+    faces = [
+        (0, 1, 2, 0, 1), (0, 2, 3, 0, 1),    # 墙：flags=0（不跳色）
+        (4, 5, 6, 4, 2), (4, 6, 7, 4, 2),    # 精灵：flags=4（bit2 color-key）
+    ]
+    return verts, faces
+
+
+class TestDynamicGeoWrapColorKey(unittest.TestCase):
+    """① UV 取模平铺（&63）+ ② color-key（flags bit2）验收。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.exe = vd.find_exe()
+        if cls.exe is None:
+            raise unittest.SkipTest("未找到 gpu.exe（cargo build --release 后重试）")
+        cls.brick = brick_texture()
+
+    def test_uv_wrap_tiles(self):
+        """u 0..127（2 tiles）→ 采样 &63 回绕；sim3d / Rust / 参考模型三方 0 差异。"""
+        verts, faces = tiling_wall_geometry(1)
+        hexf, fa = vd.build_and_assemble("dyngeo_wrap", verts, faces, WORK,
+                                          textures=[("TEX_1", self.brick)])
+        sim, _n, err = run_frame(0, hexf, fa)
+        self.assertIsNone(err, err)
+        sim_fb = collect_sim_fb(sim)
+        rust = vd.run_rust_dump(self.exe, hexf, os.path.join(WORK, "wrap_rust.fb"))
+        ref = vd.render_ref(verts, faces, textures={1: self.brick})
+        d1, f1 = diff_fbs(sim_fb, rust)
+        d2, f2 = diff_fbs(sim_fb, ref)
+        self.assertEqual(d1, 0, "sim3d vs Rust：%r" % f1[:5])
+        self.assertEqual(d2, 0, "sim3d vs 参考模型（wrap）：%r" % f2[:5])
+        self.assertGreater(len(sim_fb), 1000)
+        # 平铺生效：同一 v（y=64），x=64（u=0）与 x=128（u=63.5→&63=0）取同一 texel
+        addr_a = 0x8000 | (64 << 7) | 64
+        addr_b = 0x8000 | (128 << 7) | 64
+        self.assertEqual(sim_fb.get(addr_a), sim_fb.get(addr_b))
+
+    def test_color_key_sprite_over_wall(self):
+        """精灵 flags bit2 → 0x0000 像素跳过，透出后面已画的砖墙（墙 flags=0 不走跳色）。"""
+        verts, faces = sprite_over_wall_geometry()
+        spr = sprite_texture()
+        texs = [("TEX_1", self.brick), ("TEX_2", spr)]
+        hexf, fa = vd.build_and_assemble("dyngeo_ck", verts, faces, WORK, textures=texs)
+        sim, _n, err = run_frame(0, hexf, fa)
+        self.assertIsNone(err, err)
+        sim_fb = collect_sim_fb(sim)
+        rust = vd.run_rust_dump(self.exe, hexf, os.path.join(WORK, "ck_rust.fb"))
+        ref = vd.render_ref(verts, faces, textures={1: self.brick, 2: spr})
+        d1, f1 = diff_fbs(sim_fb, rust)
+        d2, f2 = diff_fbs(sim_fb, ref)
+        self.assertEqual(d1, 0, "sim3d vs Rust：%r" % f1[:5])
+        self.assertEqual(d2, 0, "sim3d vs 参考模型（color-key）：%r" % f2[:5])
+        # 精灵不透明区（x=128,y=64）→ 0xF800
+        self.assertEqual(sim_fb.get(0x8000 | (128 << 7) | 64), 0xF800)
+        # 精灵透明区（x=80,y=64，在精灵 quad 内但 texel=0x0000）→ 透出砖纹（非 0x0000）
+        self.assertIn(sim_fb.get(0x8000 | (80 << 7) | 64), (0xB320, 0x8410))
+        # 精灵外部（x=20,y=64）→ 砖纹
+        self.assertIn(sim_fb.get(0x8000 | (20 << 7) | 64), (0xB320, 0x8410))
+
+    def test_color_key_leaves_background_when_skipped(self):
+        """color-key 关闭（flags=0）时精灵 0x0000 背景照常写入 → 帧缓冲砖纹被覆盖为黑。"""
+        verts, faces = sprite_over_wall_geometry()
+        # 精灵 flags 改 0（不启用 color-key）→ 透明像素应写 0x0000 覆盖墙
+        faces2 = [(0, 1, 2, 0, 1), (0, 2, 3, 0, 1),
+                  (4, 5, 6, 0, 2), (4, 6, 7, 0, 2)]
+        spr = sprite_texture()
+        texs = [("TEX_1", self.brick), ("TEX_2", spr)]
+        hexf, fa = vd.build_and_assemble("dyngeo_ckoff", verts, faces2, WORK, textures=texs)
+        sim, _n, err = run_frame(0, hexf, fa)
+        self.assertIsNone(err, err)
+        sim_fb = collect_sim_fb(sim)
+        ref = vd.render_ref(verts, faces2, textures={1: self.brick, 2: spr})
+        d, first = diff_fbs(sim_fb, ref)
+        self.assertEqual(d, 0, "sim3d vs 参考模型（color-key 关闭）：%r" % first[:5])
+        # 精灵透明区：flags=0 → 写入 0x0000（覆盖墙；collect_sim_fb 只收非零像素 → 缺席即 0）
+        self.assertEqual(sim_fb.get(0x8000 | (80 << 7) | 64, 0), 0x0000)
+
+
 if __name__ == "__main__":
     unittest.main()
 

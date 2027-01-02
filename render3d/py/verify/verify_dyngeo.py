@@ -75,8 +75,11 @@ def _fill_gouraud(fb, verts, f):
             t = f16(t + invSpan)
 
 
-def _fill_tex(fb, verts, f, tex, tex_w=64, tex_h=64):
-    """纹理面填充（与 solid.draw_face_tex 同构）：UV 沿边插值 + 行内插值 + 逐像素采样。"""
+def _fill_tex(fb, verts, f, tex, tex_w=64, tex_h=64, color_key=False):
+    """纹理面填充（与 solid.draw_face_tex 同构）：UV 沿边插值 + 行内插值 + 逐像素采样。
+
+    UV 取模平铺（&63）；color_key=True 时采样值 == 0 的像素跳过写入（精灵透出后面已画内容）。
+    """
     pts = [verts[i] for i in f[:3]]
     idx = sorted(range(3), key=lambda i: pts[i][1])
     A, B, C = (pts[idx[0]], pts[idx[1]], pts[idx[2]])
@@ -121,9 +124,11 @@ def _fill_tex(fb, verts, f, tex, tex_w=64, tex_h=64):
         for xi in range(xiL, xiR + 1):
             u = fma(du, t, uL)
             v = fma(dv, t, vL)
-            ui = f2i(min(max(u, f16(0.0)), f16(float(tex_w - 1))))
-            vi = f2i(min(max(v, f16(0.0)), f16(float(tex_h - 1))))
-            fb[(0x8000 | (xi << 7) | (row & 0x7F)) & 0xFFFF] = tex[vi * tex_w + ui]
+            ui = f2i(max(u, f16(0.0))) & (tex_w - 1)
+            vi = f2i(max(v, f16(0.0))) & (tex_h - 1)
+            val = tex[vi * tex_w + ui]
+            if not (color_key and val == 0):
+                fb[(0x8000 | (xi << 7) | (row & 0x7F)) & 0xFFFF] = val
             t = f16(t + invSpan)
 
 
@@ -140,8 +145,9 @@ def render_ref(verts, faces, textures=None):
     for fi in order:
         f = faces[fi]
         tex_id = f[4] if len(f) > 4 else 0
+        color_key = bool(f[3] & 4) if len(f) > 3 else False
         if tex_id and textures and tex_id in textures:
-            _fill_tex(fb, verts, f, textures[tex_id])
+            _fill_tex(fb, verts, f, textures[tex_id], color_key=color_key)
         else:
             _fill_gouraud(fb, verts, f)
     return fb
