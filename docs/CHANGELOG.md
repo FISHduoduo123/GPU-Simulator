@@ -194,3 +194,14 @@
   - 测试 105 个全绿（101 + 4 纹理验收）。
 - 2026-12-31：**gpu_core 批量步进 API（性能路径）**——新增 `Gpu::step_until(max_cycles: u64) -> GpuOut`：内部由 `step()` 拆分出 `tick()`（不逐拍构造 GpuOut），批量推进到 **done / 帧缓冲首次 REFRESH（dirty）/ 上限** 三者最先发生；`0` = 不限（与 `--max-cycles 0` 一致）；调用前需 `display.take_dirty()`（与 `--dump-fb` 一致）；首拍自动置 start 上升沿（未启动生效，已启动/已完成无副作用）。CLI `run` 默认安静模式改走批量（无头直通；窗口模式 256 拍一批以保持消息泵节奏），`--trace` / `step` 交互仍逐拍。验证：`cargo test --workspace --release` 全绿（gpu_core 16 例，含 5 个 step_until 专项；assembler 49 例）；`spin.hex`/`cube.hex` 的 `--dump-fb` 输出与改动前逐字节一致。**实测说明**：墙钟提升很小（6.29M 周期 1.44s→1.45s、cube 首帧 315ms→309ms），瓶颈在每拍仿真本身（约 230ns/拍）而非外部循环/GpuOut 装配；如需数量级提速需后续做 tick 热点剖析（候选：cfg 已载入后跳过 load_cfg、端口数组复用、CycleOut 拷贝消除）。
 - 2026-12-31：**动态几何命令区容量预留 + manifest cmd_region 金标 + 40 面 SCR SZ 移位修复**——`dynamic_geo.emit_tables` 由「按烘焙 n/m 紧凑排布」改为**按容量预留**：CMD_HDR @0x1000（16 半字）、CMD_VTX 固定 6*MAX_VERTS(64)=384 半字 @0x1010（烘焙数据放前 6n、其后 0 填充）、CMD_FACE 固定 5*MAX_FACES(40)=200 半字 @0x1190（前 5m + 0 填充）、VSCR 固定起于 0x1258（新常量 CMD_FACE_OFF/CMD_END_OFF/VSCR_ADDR_OFF）。内核 `load_geometry` 改用 `k.address("CMD_FACE")`读面表（不再依赖紧凑偏移 6*n）；`write_cmd_region` 固定写 CMD_FACE_OFF；运行时写满容量0x1000..0x1257 不再覆盖 VSCR/FACETAB/FACE_TEX/SCR/FRAME。`verify_dyngeo.build_and_assemble` 新增`return_symbols=True` 与 `parse_asm_symbols()`；`build_package.py --dynamic` 的 manifest `expected` 追加`cmd_region` 地址金标：CMD_HDR 0x1000 / CMD_VTX 0x1010 / CMD_FACE 0x1190 / VSCR 0x1258 / FACETAB 0x13D8 / FACE_TEX 0x1450 / SCR 0x1478 / FRAME 0x1678 / TEX_1 0x1679（纹理像素表在 FRAME 之后，固件上传纹理应按 `expected.cmd_region.TEX_1` 寻址，勿硬编码 0x1453——后者在旧紧凑布局下才成立）。另有 `solid.painter_sort` SZ 移至 SCR[SZ_BASE=112..]（原 SCR[0..39] 与 SRC[16..55] 在 40 面时重叠、帧缓冲全黑）。验证：Python 108 例全绿；40 面满容量包（14 有效面 + 26 填充面）sim3d↔Rust↔Python 三方 0 差异（非零像素 3916），叠加砖墙纹理（TEX_1）三方 0 差异（非零像素 12384）。文档同步：`docs/packaging.md` §5.1、`render3d/README.md` §2。
+- 2027-01-02：**动态几何 UV 取模平铺 + color-key 透明（面级 flags 位 opt-in）+ pkg_dyn_tex5**——
+  - ① 采样器取模：draw_face_tex 的 ui/vi 由钳位改为 f2i(hmax(u,0)) & 63，u/v 允许 >63 自动回绕
+    （墙面/flat 按世界坐标传即平铺；u/v∈[0,63] 与钳位逐像素等价，旧 goldens 不变）。
+  - ② color-key：命令区面 flags bit2 = color-key（精灵透出后面已画内容），key 固定 0x0000；
+    FACE_ATTR 表新增（0x0007，容量预留，CMD_HDR 仍落 0x1000）；load_geometry 转存 flags；
+    paint_faces 按 bit2 分流到 color_key=True/False 两变体，wall（flags=0）热循环零额外开销。
+  - verify_dyngeo _fill_tex 同步改取模 + color-key 跳色（参考模型与内核同构）。
+  - build_package cmd_region 追加 FACE_ATTR；测试 +3（wrap 平铺 / color-key 墙+精灵四方 /
+    color-key 关闭对照），111/111 全绿。
+  - 产物：pkg_dyn_tex4（金标 nonzero=12384，instr=360781；tex4 .hex 已落 dist）与新包
+    pkg_dyn_tex5（tex5 同金标，TEX_1..5 @ 0x1679..0x5679，镜像止 0x76C6 < 0x8000）。
